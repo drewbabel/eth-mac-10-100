@@ -19,12 +19,12 @@ module eth_mac #(
 
     input wire tx_valid,
     output logic tx_ready,
-    input wire [7:0] tx_data,
+    input wire [31:0] tx_data,
     input wire tx_last,
 
     output logic rx_valid,
     input wire rx_ready,
-    output logic [7:0] rx_data,
+    output logic [31:0] rx_data,
     output logic rx_last,
 
     output logic phy_tx_en,
@@ -36,15 +36,23 @@ module eth_mac #(
   logic tx_full;
   logic tx_empty;
   logic tx_rd_en;
-  logic [7:0] tx_rd_data;
-  logic tx_rd_last;
+  logic [31:0] tx_rd_data;
+  logic tx_word_valid;
+  logic tx_word_ready;
 
   logic line_tx_valid;
   logic line_tx_ready;
+  logic [7:0] line_tx_data;
+  logic line_tx_last;
   logic [7:0] line_rx_data;
   logic line_rx_valid;
   logic line_rx_last;
   logic line_rx_bad;
+
+  logic rx_word_valid;
+  logic [31:0] rx_word_data;
+  logic rx_word_last;
+  logic rx_word_bad;
 
   logic rx_empty;
   logic rx_rd_en;
@@ -81,7 +89,7 @@ module eth_mac #(
   // Bus to line
   frame_fifo #(
       .WIDTH($bits(tx_data)),
-      .DEPTH(FIFO_DEPTH)
+      .DEPTH(FIFO_DEPTH / 4)
   ) u_tx_fifo (
       .wr_clk(hclk),
       .wr_rst_n(hrst_n),
@@ -94,24 +102,36 @@ module eth_mac #(
       .rd_rst_n(rst_n),
       .rd_en(tx_rd_en),
       .rd_data(tx_rd_data),
-      .rd_last(tx_rd_last),
+      .rd_last(),
       .empty(tx_empty)
   );
 
   assign tx_ready = !tx_full;
 
   // Read ahead
-  assign tx_rd_en = !tx_empty && (!line_tx_valid || line_tx_ready);
+  assign tx_rd_en = !tx_empty && (!tx_word_valid || tx_word_ready);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      line_tx_valid <= 1'b0;
+      tx_word_valid <= 1'b0;
     end else if (tx_rd_en) begin
-      line_tx_valid <= 1'b1;
-    end else if (line_tx_ready) begin
-      line_tx_valid <= 1'b0;
+      tx_word_valid <= 1'b1;
+    end else if (tx_word_ready) begin
+      tx_word_valid <= 1'b0;
     end
   end
+
+  word_to_bytes u_splitter (
+      .clk(clk),
+      .rst_n(rst_n),
+      .word_valid(tx_word_valid),
+      .word_ready(tx_word_ready),
+      .word_data(tx_rd_data),
+      .byte_valid(line_tx_valid),
+      .byte_ready(line_tx_ready),
+      .byte_data(line_tx_data),
+      .byte_last(line_tx_last)
+  );
 
   rmii_line u_line (
       .clk(clk),
@@ -120,8 +140,8 @@ module eth_mac #(
       .loopback(loopback),
       .tx_valid(line_tx_valid),
       .tx_ready(line_tx_ready),
-      .tx_data(tx_rd_data),
-      .tx_last(tx_rd_last),
+      .tx_data(line_tx_data),
+      .tx_last(line_tx_last),
       .rx_data(line_rx_data),
       .rx_valid(line_rx_valid),
       .rx_last(line_rx_last),
@@ -133,16 +153,32 @@ module eth_mac #(
   );
 
   // Line to bus
+  bytes_to_word u_packer (
+      .clk(clk),
+      .rst_n(rst_n),
+      .byte_valid(line_rx_valid),
+      .byte_ready(),
+      .byte_data(line_rx_data),
+      .byte_last(line_rx_last),
+      .byte_bad(line_rx_bad),
+      .word_valid(rx_word_valid),
+      .word_ready(1'b1),
+      .word_data(rx_word_data),
+      .word_last(rx_word_last),
+      .word_bad(rx_word_bad),
+      .frame_len()
+  );
+
   frame_fifo #(
       .WIDTH($bits(rx_data)),
-      .DEPTH(FIFO_DEPTH)
+      .DEPTH(FIFO_DEPTH / 4)
   ) u_rx_fifo (
       .wr_clk(clk),
       .wr_rst_n(rst_n),
-      .wr_en(line_rx_valid),
-      .wr_data(line_rx_data),
-      .wr_last(line_rx_last),
-      .wr_bad(line_rx_bad),
+      .wr_en(rx_word_valid),
+      .wr_data(rx_word_data),
+      .wr_last(rx_word_last),
+      .wr_bad(rx_word_bad),
       .full(),
       .rd_clk(hclk),
       .rd_rst_n(hrst_n),
