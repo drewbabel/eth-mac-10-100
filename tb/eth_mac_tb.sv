@@ -3,9 +3,9 @@
 module eth_mac_tb ();
 
   localparam int NumFrames = 36;
-  localparam int NumBytes = 14348;
-  localparam int NumOut = 11527;
-  localparam int WireNumOut = 8076;
+  localparam int NumWords = 3635;
+  localparam int NumOut = 2890;
+  localparam int WireNumOut = 2024;
   localparam int TimeoutClks = 2_000_000;
 
   int checks;
@@ -16,7 +16,7 @@ module eth_mac_tb ();
       .LOOPBACK  (1'b1),
       .FIFO_DEPTH(2048),
       .NUM_FRAMES(NumFrames),
-      .NUM_BYTES (NumBytes),
+      .NUM_WORDS (NumWords),
       .NUM_OUT   (NumOut),
       .EXPECT_FILE("tb/eth_mac_expect.hex")
   ) loop_bench ();
@@ -25,7 +25,7 @@ module eth_mac_tb ();
       .LOOPBACK  (1'b0),
       .FIFO_DEPTH(2048),
       .NUM_FRAMES(NumFrames),
-      .NUM_BYTES (NumBytes),
+      .NUM_WORDS (NumWords),
       .NUM_OUT   (WireNumOut),
       .EXPECT_FILE("tb/eth_mac_expect_wire.hex")
   ) wire_bench ();
@@ -69,7 +69,7 @@ module eth_mac_bench #(
     parameter logic LOOPBACK = 1'b1,
     parameter int FIFO_DEPTH = 2048,
     parameter int NUM_FRAMES = 1,
-    parameter int NUM_BYTES = 1,
+    parameter int NUM_WORDS = 1,
     parameter int NUM_OUT = 1,
     parameter string EXPECT_FILE = "tb/eth_mac_expect.hex"
 ) ();
@@ -95,21 +95,21 @@ module eth_mac_bench #(
   logic request_stall;
   logic tx_valid;
   logic tx_ready;
-  logic [7:0] tx_data;
+  logic [31:0] tx_data;
   logic tx_last;
   logic rx_valid;
   logic rx_ready = 1'b0;
-  logic [7:0] rx_data;
+  logic [31:0] rx_data;
   logic rx_last;
   logic phy_tx_en;
   logic [1:0] phy_txd;
   logic phy_crs_dv;
   logic [1:0] phy_rxd;
 
-  logic [7:0] data_mem[NUM_BYTES];
-  logic [55:0] frame_mem[NUM_FRAMES];
-  logic [8:0] expect_mem[NUM_OUT];
-  int byte_offset[NUM_FRAMES];
+  logic [31:0] word_mem[NUM_WORDS];
+  logic [71:0] frame_mem[NUM_FRAMES];
+  logic [35:0] expect_mem[NUM_OUT];
+  int word_offset[NUM_FRAMES];
 
   int div = 1;
   int taken = 0;
@@ -121,6 +121,7 @@ module eth_mac_bench #(
   logic done = 1'b0;
   logic rx_more = 1'b0;
   logic tx_more = 1'b0;
+  logic [31:0] lane_mask;
 
   always #5 clk = ~clk;
   always #7 hclk = ~hclk;
@@ -155,7 +156,7 @@ module eth_mac_bench #(
   );
 
   assign flip_now = !LOOPBACK && phy_tx_en && pin_frame < NUM_FRAMES &&
-      frame_mem[pin_frame][15:0] != '0 && pin_pair == int'(frame_mem[pin_frame][15:0]);
+      frame_mem[pin_frame][31:16] != '0 && pin_pair == int'(frame_mem[pin_frame][31:16]);
   assign phy_crs_dv = LOOPBACK ? 1'b0 : phy_tx_en;
   assign phy_rxd = LOOPBACK ? 2'b00 : phy_txd ^ {1'b0, flip_now};
 
@@ -203,8 +204,8 @@ module eth_mac_bench #(
 
   task automatic send_frame(input int f);
     int t0 = taken;
-    int frame_div = int'(frame_mem[f][55:48]);
-    int len = int'(frame_mem[f][31:16]);
+    int frame_div = int'(frame_mem[f][71:64]);
+    int len = int'(frame_mem[f][15:0]);
     if (frame_div != div) begin
       wait (pin_frame == f);
       repeat (SettleClks) @(posedge clk);
@@ -212,7 +213,7 @@ module eth_mac_bench #(
       speed_100 = (div == 1);
       write_ctrl();
     end
-    repeat (int'(frame_mem[f][47:32])) @(posedge hclk);
+    repeat (int'(frame_mem[f][63:48])) @(posedge hclk);
     for (int i = 0; i < len; i++) begin
       if (3'($urandom) == 3'd0) begin
         #1 tx_valid = 1'b0;
@@ -223,7 +224,7 @@ module eth_mac_bench #(
         repeat (LongPauseClks) @(posedge hclk);
       end
       #1 tx_valid = 1'b1;
-      tx_data = data_mem[byte_offset[f]+i];
+      tx_data = word_mem[word_offset[f]+i];
       tx_last = (i == len - 1);
       wait (taken == t0 + i + 1);
     end
@@ -232,12 +233,12 @@ module eth_mac_bench #(
   endtask  // Automatic
 
   initial begin
-    $readmemh("tb/eth_mac_data.hex", data_mem);
+    $readmemh("tb/eth_mac_words.hex", word_mem);
     $readmemh("tb/eth_mac_frames.hex", frame_mem);
     $readmemh(EXPECT_FILE, expect_mem);
-    byte_offset[0] = 0;
+    word_offset[0] = 0;
     for (int f = 1; f < NUM_FRAMES; f++) begin
-      byte_offset[f] = byte_offset[f-1] + int'(frame_mem[f-1][31:16]);
+      word_offset[f] = word_offset[f-1] + int'(frame_mem[f-1][15:0]);
     end
     do_reset();
     write_ctrl();
@@ -272,13 +273,16 @@ module eth_mac_bench #(
   end
 
   always @(posedge clk) begin
-    if (tx_more) check("tx back to back", 32'(dut.line_tx_valid), 32'(1));
-    tx_more <= dut.line_tx_valid && dut.line_tx_ready && !dut.tx_empty;
+    if (tx_more) check("tx back to back", 32'(dut.tx_word_valid), 32'(1));
+    tx_more <= dut.tx_word_valid && dut.tx_word_ready && !dut.tx_empty;
   end
 
   always @(posedge hclk) begin
     if (rx_valid && rx_ready) begin
-      check("byte", 32'({rx_last, rx_data}), 32'(expect_mem[mon_out]));
+      lane_mask = (expect_mem[mon_out][34:32] == 3'd4) ? '1 :
+          (32'd1 << (8 * expect_mem[mon_out][34:32])) - 1;
+      check("word", rx_data & lane_mask, expect_mem[mon_out][31:0] & lane_mask);
+      check("last", 32'(rx_last), 32'(expect_mem[mon_out][35]));
       mon_out <= mon_out + 1;
     end
   end
