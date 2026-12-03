@@ -66,6 +66,7 @@ module frame_fifo_len_bench #(
   localparam int StallEvery = 600;
   localparam int StallClks = 120;
   localparam int SettleClks = 200;
+  localparam int MinGapClks = 80;
 
   int checks = 0;
   int errors = 0;
@@ -187,7 +188,7 @@ module frame_fifo_len_bench #(
     end
     @(posedge wr_clk);
     if (LEN_ENTRIES != 0 && !bad && full_hits == hits0) stored++;
-    repeat (int'(2'($urandom))) @(posedge wr_clk);
+    repeat (MinGapClks + int'(2'($urandom))) @(posedge wr_clk);
   endtask  // Automatic
 
   initial begin
