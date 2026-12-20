@@ -4,7 +4,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
-from rmii_line_ref import HEADER_PAIRS, PAD_TO_BYTES, expected, random_data  # noqa: E402
+from rmii_phy_if_ref import HEADER_PAIRS, PAD_TO_BYTES, expected, random_data  # noqa: E402
 
 SEED = 1
 NUM_RANDOM = 8

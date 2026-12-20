@@ -133,7 +133,7 @@ module eth_mac #(
       .byte_last(line_tx_last)
   );
 
-  rmii_line u_line (
+  rmii_phy_if u_line (
       .clk(clk),
       .rst_n(rst_n),
       .speed_100(speed_100),

@@ -1,12 +1,12 @@
 `default_nettype none
 
 `ifdef FORMAL
-`ifndef RMII_LINE_COVER
-`define RMII_LINE_LINK
+`ifndef RMII_PHY_IF_COVER
+`define RMII_PHY_IF_LINK
 `endif
 `endif
 
-module rmii_line #(
+module rmii_phy_if #(
     parameter int PREAMBLE_BYTES = 7,
     parameter int PAD_TO_BYTES = 60,
     parameter int GAP_BYTES = 12,
@@ -42,7 +42,7 @@ module rmii_line #(
   logic rx_crs_dv;
   logic [$bits(phy_rxd)-1:0] rx_rxd;
 
-`ifdef RMII_LINE_LINK
+`ifdef RMII_PHY_IF_LINK
   logic [7:0] f_cnt;
   logic [2:0] f_txs;
   logic [1:0] f_txp;
@@ -72,7 +72,7 @@ module rmii_line #(
   tick_gen #(
       .DIVISOR(SlowDivisor)
   ) u_tick_gen (
-`ifdef RMII_LINE_LINK
+`ifdef RMII_PHY_IF_LINK
       .f_cnt(f_cnt),
 `endif
       .clk  (clk),
@@ -90,7 +90,7 @@ module rmii_line #(
       .PAD_TO_BYTES(PAD_TO_BYTES),
       .GAP_BYTES(GAP_BYTES)
   ) u_tx (
-`ifdef RMII_LINE_LINK
+`ifdef RMII_PHY_IF_LINK
       .f_state(f_txs),
       .f_pair_cnt(f_txp),
       .f_byte_cnt(f_txb),
@@ -119,7 +119,7 @@ module rmii_line #(
       .MAX_FRAME_BYTES(MAX_FRAME_BYTES),
       .MAX_TAGGED_FRAME_BYTES(MAX_TAGGED_FRAME_BYTES)
   ) u_rx (
-`ifdef RMII_LINE_LINK
+`ifdef RMII_PHY_IF_LINK
       .f_in_frame(f_rif),
       .f_pair_cnt(f_rxp),
       .f_byte_cnt(f_rxb),
@@ -198,7 +198,7 @@ module rmii_line #(
   end
 
 
-`ifdef RMII_LINE_LINK
+`ifdef RMII_PHY_IF_LINK
   // Transmitter history
   localparam logic [2:0] SIdle = 3'd0, SPre = 3'd1, SStart = 3'd2, SData = 3'd3, SPad = 3'd4,
       SCrc = 3'd5, SGap = 3'd6;
