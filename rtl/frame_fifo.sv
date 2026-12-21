@@ -27,10 +27,10 @@ module frame_fifo #(
   logic [AW:0] wr_ptr_next;
   logic [AW:0] wr_gray;
   logic [AW:0] frame_word_cnt;
-  logic        frame_ignored;
-  logic        word_written;
-  logic        frame_removed;
-  logic        frame_stored;
+  logic        ignore_frame;
+  logic        write_word;
+  logic        remove_frame;
+  logic        store_frame;
   logic [AW:0] wr_frame_cnt;
   logic [AW:0] wr_frame_cnt_gray;
   logic [AW:0] rd_gray_sync;
@@ -60,16 +60,16 @@ module frame_fifo #(
   endfunction
 
   // Write side
-  assign word_written = wr_en && !full && !frame_ignored;
-  assign frame_removed = wr_en && !frame_ignored && (full || (wr_last && wr_bad));
-  assign frame_stored = word_written && wr_last && !wr_bad;
+  assign write_word = wr_en && !full && !ignore_frame;
+  assign remove_frame = wr_en && !ignore_frame && (full || (wr_last && wr_bad));
+  assign store_frame = write_word && wr_last && !wr_bad;
   assign full   = (wr_gray == {~rd_gray_sync[AW:AW-1], rd_gray_sync[AW-2:0]});
 
   always_comb begin
     wr_ptr_next = wr_ptr;
-    if (frame_removed) begin
+    if (remove_frame) begin
       wr_ptr_next = wr_ptr - frame_word_cnt;
-    end else if (word_written) begin
+    end else if (write_word) begin
       wr_ptr_next = wr_ptr + 1'b1;
     end
   end
@@ -79,23 +79,23 @@ module frame_fifo #(
       wr_ptr <= '0;
       wr_gray <= '0;
       frame_word_cnt <= '0;
-      frame_ignored <= 1'b0;
+      ignore_frame <= 1'b0;
       wr_frame_cnt <= '0;
       wr_frame_cnt_gray <= '0;
     end else begin
       wr_ptr  <= wr_ptr_next;
       wr_gray <= bin2gray(wr_ptr_next);
-      if (frame_removed || frame_stored) begin
+      if (remove_frame || store_frame) begin
         frame_word_cnt <= '0;
-      end else if (word_written) begin
+      end else if (write_word) begin
         frame_word_cnt <= frame_word_cnt + 1'b1;
       end
       if (wr_en && wr_last) begin
-        frame_ignored <= 1'b0;
-      end else if (frame_removed) begin
-        frame_ignored <= 1'b1;
+        ignore_frame <= 1'b0;
+      end else if (remove_frame) begin
+        ignore_frame <= 1'b1;
       end
-      if (frame_stored) begin
+      if (store_frame) begin
         wr_frame_cnt <= wr_frame_cnt + 1'b1;
         wr_frame_cnt_gray <= bin2gray(wr_frame_cnt + 1'b1);
       end
@@ -154,7 +154,7 @@ module frame_fifo #(
       .DEPTH(DEPTH)
   ) u_mem (
       .wr_clk(wr_clk),
-      .wr_en(word_written),
+      .wr_en(write_word),
       .full(full),
       .wr_addr(wr_ptr[AW-1:0]),
       .wr_data({wr_last, wr_data}),
@@ -203,7 +203,7 @@ module frame_fifo #(
     assume (wr_ptr == '0);
     assume (wr_gray == '0);
     assume (frame_word_cnt == '0);
-    assume (!frame_ignored);
+    assume (!ignore_frame);
     assume (wr_frame_cnt == '0);
     assume (wr_frame_cnt_gray == '0);
     assume (rd_ptr == '0);
@@ -237,8 +237,8 @@ module frame_fifo #(
     // Frames
     assert ((rd_ptr == f_start) == (wr_frame_cnt == rd_frame_cnt_now));
     if (do_read) assert (rd_ptr != f_start);
-    if (frame_removed) assert (wr_ptr_next == f_start);
-    if (frame_removed || frame_ignored) assert (!frame_stored);
+    if (remove_frame) assert (wr_ptr_next == f_start);
+    if (remove_frame || ignore_frame) assert (!store_frame);
     if (read_out && !rd_last) assert (rd_ptr != f_start);
 
     // Last flags in memory
@@ -255,9 +255,9 @@ module frame_fifo #(
 
   always @(posedge wr_clk) begin
     cover (full);
-    cover (frame_removed && full);
-    cover (frame_removed && wr_bad);
-    cover (frame_stored);
+    cover (remove_frame && full);
+    cover (remove_frame && wr_bad);
+    cover (store_frame);
   end
 
   always @(posedge rd_clk) begin
