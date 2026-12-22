@@ -53,6 +53,7 @@ module eth_mac #(
   logic [31:0] rx_word_data;
   logic rx_word_last;
   logic rx_word_bad;
+  logic [10:0] rx_frame_len;
 
   logic rx_empty;
   logic rx_rd_en;
@@ -97,6 +98,7 @@ module eth_mac #(
       .wr_data(tx_data),
       .wr_last(tx_last),
       .wr_bad(1'b0),
+      .wr_len('0),
       .full(tx_full),
       .rd_clk(clk),
       .rd_rst_n(rst_n),
@@ -166,7 +168,7 @@ module eth_mac #(
       .word_data(rx_word_data),
       .word_last(rx_word_last),
       .word_bad(rx_word_bad),
-      .frame_len()
+      .frame_len(rx_frame_len)
   );
 
   frame_fifo #(
@@ -179,6 +181,7 @@ module eth_mac #(
       .wr_data(rx_word_data),
       .wr_last(rx_word_last),
       .wr_bad(rx_word_bad),
+      .wr_len(rx_frame_len),
       .full(),
       .rd_clk(hclk),
       .rd_rst_n(hrst_n),

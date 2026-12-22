@@ -3,6 +3,7 @@
 module frame_fifo #(
     parameter int WIDTH = 8,
     parameter int DEPTH = 2048,
+    parameter int LEN_ENTRIES = 0,
     localparam int AW = $clog2(DEPTH)
 ) (
     // Write
@@ -12,6 +13,7 @@ module frame_fifo #(
     input  logic [WIDTH-1:0] wr_data,
     input  logic             wr_last,
     input  logic             wr_bad,
+    input  logic [     10:0] wr_len,
     output logic             full,
 
     // Read
@@ -23,27 +25,41 @@ module frame_fifo #(
     output logic             empty
 );
 
-  logic [AW:0] wr_ptr;
-  logic [AW:0] wr_ptr_next;
-  logic [AW:0] wr_gray;
-  logic [AW:0] frame_word_cnt;
-  logic        ignore_frame;
-  logic        write_word;
-  logic        remove_frame;
-  logic        store_frame;
-  logic [AW:0] wr_frame_cnt;
-  logic [AW:0] wr_frame_cnt_gray;
-  logic [AW:0] rd_gray_sync;
+  localparam logic [AW:0] LenStep = (AW + 1)'(LEN_ENTRIES);
 
-  logic [AW:0] rd_ptr;
-  logic [AW:0] rd_ptr_next;
-  logic [AW:0] rd_gray;
-  logic        do_read;
-  logic        read_out;
-  logic [AW:0] rd_frame_cnt;
-  logic [AW:0] rd_frame_cnt_now;
-  logic [AW:0] wr_frame_cnt_sync;
-  logic [AW:0] wr_frame_cnt_rd;
+  if (LEN_ENTRIES > 1 || (LEN_ENTRIES == 1 && WIDTH < $bits(wr_len))) begin : g_len_check
+    $error("LEN_ENTRIES is 0 or 1 and a length entry needs WIDTH as wide as wr_len");
+  end
+
+  logic [             AW:0] wr_ptr;
+  logic [             AW:0] wr_ptr_next;
+  logic [             AW:0] wr_fill_cnt;
+  logic [             AW:0] frame_start;
+  logic                     ignore_frame;
+  logic                     write_word;
+  logic                     write_frame_len;
+  logic [           AW-1:0] frame_len_addr;
+  logic [$bits(wr_len)-1:0] frame_len_cnt;
+  logic                     remove_frame;
+  logic                     store_frame;
+  logic                     count_frame;
+  logic                     mem_wr_en;
+  logic [           AW-1:0] mem_wr_addr;
+  logic [          WIDTH:0] mem_wr_data;
+  logic [             AW:0] wr_frame_cnt;
+  logic [             AW:0] wr_frame_cnt_gray;
+  logic [             AW:0] rd_gray_sync;
+  logic [             AW:0] rd_ptr_wr;
+
+  logic [             AW:0] rd_ptr;
+  logic [             AW:0] rd_ptr_next;
+  logic [             AW:0] rd_gray;
+  logic                     do_read;
+  logic                     read_out;
+  logic [             AW:0] rd_frame_cnt;
+  logic [             AW:0] rd_frame_cnt_now;
+  logic [             AW:0] wr_frame_cnt_sync;
+  logic [             AW:0] wr_frame_cnt_rd;
 
 `ifdef FORMAL
   logic [AW:0] rd_gray_mid;
@@ -63,12 +79,28 @@ module frame_fifo #(
   assign write_word = wr_en && !full && !ignore_frame;
   assign remove_frame = wr_en && !ignore_frame && (full || (wr_last && wr_bad));
   assign store_frame = write_word && wr_last && !wr_bad;
-  assign full   = (wr_gray == {~rd_gray_sync[AW:AW-1], rd_gray_sync[AW-2:0]});
+  assign count_frame = (LEN_ENTRIES != 0) ? write_frame_len : store_frame;
+  assign rd_ptr_wr = gray2bin(rd_gray_sync);
+  assign wr_fill_cnt = wr_ptr - rd_ptr_wr;
+  assign full = (wr_fill_cnt >= ($bits(wr_fill_cnt))'(DEPTH - LEN_ENTRIES));
+
+  always_comb begin
+    mem_wr_en = write_word || write_frame_len;
+    if (write_frame_len) begin
+      mem_wr_addr = frame_len_addr;
+      mem_wr_data = {1'b0, WIDTH'(frame_len_cnt)};
+    end else begin
+      mem_wr_addr = wr_ptr[AW-1:0];
+      mem_wr_data = {wr_last, wr_data};
+    end
+  end
 
   always_comb begin
     wr_ptr_next = wr_ptr;
     if (remove_frame) begin
-      wr_ptr_next = wr_ptr - frame_word_cnt;
+      wr_ptr_next = frame_start;
+    end else if (write_frame_len) begin
+      wr_ptr_next = wr_ptr + LenStep;
     end else if (write_word) begin
       wr_ptr_next = wr_ptr + 1'b1;
     end
@@ -76,26 +108,34 @@ module frame_fifo #(
 
   always_ff @(posedge wr_clk) begin
     if (!wr_rst_n) begin
-      wr_ptr <= '0;
-      wr_gray <= '0;
-      frame_word_cnt <= '0;
+      wr_ptr <= LenStep;
+      frame_start <= LenStep;
       ignore_frame <= 1'b0;
       wr_frame_cnt <= '0;
       wr_frame_cnt_gray <= '0;
+      write_frame_len <= 1'b0;
+      frame_len_addr <= '0;
+      frame_len_cnt <= '0;
     end else begin
-      wr_ptr  <= wr_ptr_next;
-      wr_gray <= bin2gray(wr_ptr_next);
-      if (remove_frame || store_frame) begin
-        frame_word_cnt <= '0;
-      end else if (write_word) begin
-        frame_word_cnt <= frame_word_cnt + 1'b1;
+      wr_ptr <= wr_ptr_next;
+      write_frame_len <= store_frame && (LEN_ENTRIES != 0);
+
+      if (store_frame) begin
+        frame_len_cnt <= wr_len;
       end
+
+      if (write_frame_len) begin  // Next length entry
+        frame_len_addr <= wr_ptr[AW-1:0];
+      end
+
       if (wr_en && wr_last) begin
         ignore_frame <= 1'b0;
       end else if (remove_frame) begin
         ignore_frame <= 1'b1;
       end
-      if (store_frame) begin
+
+      if (count_frame) begin
+        frame_start <= wr_ptr_next;
         wr_frame_cnt <= wr_frame_cnt + 1'b1;
         wr_frame_cnt_gray <= bin2gray(wr_frame_cnt + 1'b1);
       end
@@ -154,10 +194,10 @@ module frame_fifo #(
       .DEPTH(DEPTH)
   ) u_mem (
       .wr_clk(wr_clk),
-      .wr_en(write_word),
-      .full(full),
-      .wr_addr(wr_ptr[AW-1:0]),
-      .wr_data({wr_last, wr_data}),
+      .wr_en(mem_wr_en),
+      .full(full && !write_frame_len),
+      .wr_addr(mem_wr_addr),
+      .wr_data(mem_wr_data),
       .rd_clk(rd_clk),
       .rd_en(rd_en),
       .empty(empty),
@@ -171,6 +211,7 @@ module frame_fifo #(
 
 `ifdef FORMAL
   logic [  AW:0] f_start;
+  logic [  AW:0] f_word_cnt;
   logic [  AW:0] f_rptr_wr;
   logic [  AW:0] o_rdmid;
   logic [  AW:0] o_rptr;
@@ -184,7 +225,8 @@ module frame_fifo #(
   logic [  AW:0] f_ends;
   logic [AW-1:0] f_idx;
 
-  assign f_start = wr_ptr - frame_word_cnt;
+  assign f_start = frame_start;
+  assign f_word_cnt = wr_ptr - frame_start;
   assign f_fill = wr_ptr - rd_ptr;
   assign f_used = f_start - rd_ptr;
   assign f_rptr_wr = gray2bin(rd_gray_sync);
@@ -201,8 +243,7 @@ module frame_fifo #(
   // Flops start at zero
   initial begin
     assume (wr_ptr == '0);
-    assume (wr_gray == '0);
-    assume (frame_word_cnt == '0);
+    assume (frame_start == '0);
     assume (!ignore_frame);
     assume (wr_frame_cnt == '0);
     assume (wr_frame_cnt_gray == '0);
@@ -217,7 +258,6 @@ module frame_fifo #(
     assume (rd_rst_n);
 
     // Gray copies
-    assert (wr_gray == bin2gray(wr_ptr));
     assert (rd_gray == bin2gray(rd_ptr));
     assert (wr_frame_cnt_gray == bin2gray(wr_frame_cnt));
 
@@ -247,7 +287,7 @@ module frame_fifo #(
       f_idx = AW'(i) - rd_ptr[AW-1:0];
       if (f_idx < f_used) f_ends = f_ends + f_mem[i][WIDTH];
       f_idx = AW'(i) - f_start[AW-1:0];
-      if (f_idx < frame_word_cnt) assert (!f_mem[i][WIDTH]);
+      if (f_idx < f_word_cnt) assert (!f_mem[i][WIDTH]);
       if (f_used != 0 && AW'(i) == f_start[AW-1:0] - 1'b1) assert (f_mem[i][WIDTH]);
     end
     assert (f_ends == o_wrf);
