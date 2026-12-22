@@ -4,6 +4,7 @@ module frame_fifo_tb ();
 
   localparam int Width = 8;
   localparam int Depth = 16;
+  localparam int LenBits = 11;
   localparam int NumFrames = 2000;
   localparam int MaxLen = 12;
   localparam int StallEvery = 600;
@@ -23,6 +24,7 @@ module frame_fifo_tb ();
   logic [Width-1:0] wr_data;
   logic wr_last;
   logic wr_bad;
+  logic [LenBits-1:0] wr_len;
   logic full;
   logic rd_en = 1'b0;
   logic [Width-1:0] rd_data;
@@ -54,6 +56,7 @@ module frame_fifo_tb ();
       .wr_data(wr_data),
       .wr_last(wr_last),
       .wr_bad(wr_bad),
+      .wr_len(wr_len),
       .full(full),
       .rd_clk(rd_clk),
       .rd_rst_n(rd_rst_n),
@@ -70,6 +73,7 @@ module frame_fifo_tb ();
     wr_data = '0;
     wr_last = 1'b0;
     wr_bad = 1'b0;
+    wr_len = '0;
     repeat (5) @(posedge wr_clk);
     repeat (5) @(posedge rd_clk);
     #1 wr_rst_n = 1'b1;
@@ -109,6 +113,7 @@ module frame_fifo_tb ();
       wr_data = Width'($urandom);
       wr_last = (i == len - 1);
       wr_bad  = bad && (i == len - 1);
+      wr_len  = LenBits'($urandom);
       bytes.push_back(wr_data);
       @(posedge wr_clk);
     end

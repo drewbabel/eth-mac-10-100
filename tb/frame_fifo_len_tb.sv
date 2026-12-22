@@ -10,20 +10,15 @@ module frame_fifo_len_tb ();
   int max_errors;
 
   frame_fifo_len_bench #(
-      .LEN_ENTRIES(0),
-      .NUM_FRAMES (NumFrames)
-  ) plain_bench ();
-
-  frame_fifo_len_bench #(
       .LEN_ENTRIES(1),
       .NUM_FRAMES (NumFrames)
-  ) slot_bench ();
+  ) len_bench ();
 
   task automatic do_verdict();
-    checks = plain_bench.checks + slot_bench.checks;
-    errors = plain_bench.errors + slot_bench.errors;
-    if (checks < 2 * NumFrames) begin
-      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, 2 * NumFrames);
+    checks = len_bench.checks;
+    errors = len_bench.errors;
+    if (checks < NumFrames) begin
+      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, NumFrames);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -35,20 +30,19 @@ module frame_fifo_len_tb ();
   initial begin
     $dumpfile("tb.vcd");
     $dumpvars(0, frame_fifo_len_tb);
-    wait (plain_bench.done && slot_bench.done);
+    wait (len_bench.done);
     do_verdict();
   end
 
   initial begin
-    repeat (TimeoutClks) @(posedge plain_bench.wr_clk);
-    $fatal(1, "TB TIMEOUT: %0d and %0d words still expected", plain_bench.expect_data.size(),
-           slot_bench.expect_data.size());
+    repeat (TimeoutClks) @(posedge len_bench.wr_clk);
+    $fatal(1, "TB TIMEOUT: %0d words still expected", len_bench.expect_data.size());
   end
 
   initial begin
     if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
-      wait (plain_bench.errors + slot_bench.errors >= max_errors);
-      $fatal(1, "TB STOPPED: %0d mismatches", plain_bench.errors + slot_bench.errors);
+      wait (len_bench.errors >= max_errors);
+      $fatal(1, "TB STOPPED: %0d mismatches", len_bench.errors);
     end
   end
 
@@ -67,6 +61,8 @@ module frame_fifo_len_bench #(
   localparam int StallClks = 120;
   localparam int SettleClks = 200;
   localparam int MinGapClks = 80;
+  localparam int RdHalfSlow = 7;
+  localparam int RdHalfFast = 2;
 
   int checks = 0;
   int errors = 0;
@@ -100,11 +96,16 @@ module frame_fifo_len_bench #(
   logic exp_last;
   logic stalled;
   logic done = 1'b0;
+  logic rd_fast = 1'b0;
 
   always #5 wr_clk = ~wr_clk;
-  always #7 rd_clk = ~rd_clk;
+  always begin
+    if (rd_fast) #(RdHalfFast);
+    else #(RdHalfSlow);
+    rd_clk = ~rd_clk;
+  end
 
-  frame_fifo_model #(
+  frame_fifo #(
       .WIDTH(Width),
       .DEPTH(Depth),
       .LEN_ENTRIES(LEN_ENTRIES)
@@ -194,7 +195,10 @@ module frame_fifo_len_bench #(
   initial begin
     do_reset();
 
-    for (int f = 0; f < NUM_FRAMES; f++) send_frame();
+    for (int f = 0; f < NUM_FRAMES; f++) begin
+      if (f == NUM_FRAMES / 2) rd_fast = 1'b1;
+      send_frame();
+    end
 
     while (expect_data.size() != 0) @(posedge rd_clk);
     repeat (SettleClks) @(posedge rd_clk);
@@ -229,106 +233,8 @@ module frame_fifo_len_bench #(
         if (exp_last) read_frames++;
       end
     end
-    if (rd_rst_n && !empty) check("stored before slot", 32'(stored > read_frames), 32'(1));
+    if (rd_rst_n && !empty) check("stored before length", 32'(stored > read_frames), 32'(1));
     read_out <= rd_en && !empty;
-  end
-
-endmodule
-
-module frame_fifo_model #(
-    parameter int WIDTH = 32,
-    parameter int DEPTH = 512,
-    parameter int LEN_ENTRIES = 0
-) (
-    input  logic             wr_clk,
-    input  logic             wr_rst_n,
-    input  logic             wr_en,
-    input  logic [WIDTH-1:0] wr_data,
-    input  logic             wr_last,
-    input  logic             wr_bad,
-    input  logic [     10:0] wr_len,
-    output logic             full,
-
-    input  logic             rd_clk,
-    input  logic             rd_rst_n,
-    input  logic             rd_en,
-    output logic [WIDTH-1:0] rd_data,
-    output logic             rd_last,
-    output logic             empty
-);
-
-  logic [WIDTH:0] frame_q[$];
-  logic [WIDTH:0] stored_q[$];
-  int taken = 0;
-  int pushed = 0;
-  int popped = 0;
-  int popped_wr = 0;
-  logic in_frame = 1'b0;
-  logic dropping = 1'b0;
-  logic slot_due = 1'b0;
-  logic [10:0] slot_len;
-
-  assign full  = (taken - popped_wr + (in_frame ? 0 : LEN_ENTRIES)) >= DEPTH;
-  assign empty = (pushed == popped);
-
-  task automatic drop_frame();
-    taken = taken - frame_q.size() - LEN_ENTRIES;
-    frame_q.delete();
-    in_frame = 1'b0;
-  endtask  // Automatic
-
-  task automatic store_frame();
-    if (LEN_ENTRIES != 0) stored_q.push_back({1'b0, WIDTH'(slot_len)});
-    for (int i = 0; i < frame_q.size(); i++) stored_q.push_back(frame_q[i]);
-    pushed <= pushed + frame_q.size() + LEN_ENTRIES;
-    frame_q.delete();
-  endtask  // Automatic
-
-  always @(posedge wr_clk) begin
-    if (!wr_rst_n) begin
-      frame_q.delete();
-      stored_q.delete();
-      taken = 0;
-      pushed <= 0;
-      popped_wr <= 0;
-      in_frame = 1'b0;
-      dropping = 1'b0;
-      slot_due = 1'b0;
-    end else begin
-      popped_wr <= popped;
-      if (slot_due) begin
-        store_frame();
-        slot_due = 1'b0;
-      end
-      if (wr_en && dropping) begin
-        dropping = !wr_last;
-      end else if (wr_en && full) begin
-        if (in_frame) drop_frame();
-        dropping = !wr_last;
-      end else if (wr_en) begin
-        if (!in_frame) taken = taken + LEN_ENTRIES;
-        in_frame = 1'b1;
-        frame_q.push_back({wr_last, wr_data});
-        taken++;
-        if (wr_last && wr_bad) begin
-          drop_frame();
-        end else if (wr_last) begin
-          in_frame = 1'b0;
-          slot_len = wr_len;
-          if (LEN_ENTRIES != 0) slot_due = 1'b1;
-          else store_frame();
-        end
-      end
-    end
-  end
-
-  always @(posedge rd_clk) begin
-    if (!rd_rst_n) begin
-      popped <= 0;
-    end else if (rd_en && !empty) begin
-      {rd_last, rd_data} <= stored_q.pop_front();
-      popped <= popped + 1;
-    end
   end
 
 endmodule
