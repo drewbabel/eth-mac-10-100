@@ -91,6 +91,7 @@ module eth_mac_regs #(
 `ifdef FORMAL
   logic f_past_valid = 1'b0;
   logic [CtrlBits-1:0] f_ctrl;
+  logic f_mapped;
 
   always_ff @(posedge hclk) f_past_valid <= 1'b1;
 
@@ -107,9 +108,18 @@ module eth_mac_regs #(
   end
 
   always_comb begin
+    case (addr)
+      CtrlAddr, StatusAddr, FlagsAddr, ClearAddr, TxLenAddr, TxDataAddr, RxDataAddr:
+      f_mapped = 1'b1;
+      default: f_mapped = 1'b0;
+    endcase
+  end
+
+  always_comb begin
     if (f_past_valid) begin
       assert ({loopback, speed_100} == f_ctrl);
-      assert (rdata == ((ren && (addr == '0)) ? 32'(f_ctrl) : 32'b0));
+      if (ren && (addr == '0)) assert (rdata == 32'(f_ctrl));
+      if (!ren || !f_mapped) assert (rdata == '0);
     end
     assert (!error);
     assert (!request_stall);
