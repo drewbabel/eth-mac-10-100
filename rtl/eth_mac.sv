@@ -75,7 +75,15 @@ module eth_mac #(
       .error(error),
       .request_stall(request_stall),
       .speed_100(reg_speed_100),
-      .loopback(reg_loopback)
+      .loopback(reg_loopback),
+      .tx_fits(1'b0),
+      .rx_avail(1'b0),
+      .rx_data('0),
+      .set_tx_err(1'b0),
+      .set_tx_ovf(1'b0),
+      .write_tx_len(),
+      .write_tx_data(),
+      .read_rx_data()
   );
 
   synchronizer #(
