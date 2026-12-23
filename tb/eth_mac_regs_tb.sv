@@ -3,6 +3,20 @@
 module eth_mac_regs_tb ();
 
   localparam int NumOps = 20000;
+  localparam int OpChecks = 5;
+  localparam int DirectedChecks = 1045;
+  localparam int MinChecks = NumOps * OpChecks + DirectedChecks;
+  localparam int NumReads = 16;
+  localparam int HoldClks = 4;
+
+  localparam logic [31:0] StatusAddr = 32'h04;
+  localparam logic [31:0] FlagsAddr = 32'h08;
+  localparam logic [31:0] ClearAddr = 32'h10;
+  localparam logic [31:0] TxLenAddr = 32'h14;
+  localparam logic [31:0] TxDataAddr = 32'h18;
+  localparam logic [31:0] RxDataAddr = 32'h1C;
+  localparam logic [31:0] LaterAddr = 32'h0C;
+  localparam logic [31:0] PastAddr = 32'h20;
 
   int checks = 0;
   int errors = 0;
@@ -20,6 +34,14 @@ module eth_mac_regs_tb ();
   logic request_stall;
   logic speed_100;
   logic loopback;
+  logic tx_fits;
+  logic rx_avail;
+  logic [31:0] rx_data;
+  logic set_tx_err;
+  logic set_tx_ovf;
+  logic write_tx_len;
+  logic write_tx_data;
+  logic read_rx_data;
 
   logic [1:0] model;
 
@@ -37,7 +59,15 @@ module eth_mac_regs_tb ();
       .error(error),
       .request_stall(request_stall),
       .speed_100(speed_100),
-      .loopback(loopback)
+      .loopback(loopback),
+      .tx_fits(tx_fits),
+      .rx_avail(rx_avail),
+      .rx_data(rx_data),
+      .set_tx_err(set_tx_err),
+      .set_tx_ovf(set_tx_ovf),
+      .write_tx_len(write_tx_len),
+      .write_tx_data(write_tx_data),
+      .read_rx_data(read_rx_data)
   );
 
   task automatic check(input string name, input logic [31:0] got, input logic [31:0] exp);
@@ -49,8 +79,8 @@ module eth_mac_regs_tb ();
   endtask  // Automatic
 
   task automatic do_verdict();
-    if (checks < NumOps) begin
-      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, NumOps);
+    if (checks < MinChecks) begin
+      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, MinChecks);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -66,6 +96,11 @@ module eth_mac_regs_tb ();
     addr = '0;
     wdata = '0;
     strobe = '0;
+    tx_fits = 1'b0;
+    rx_avail = 1'b0;
+    rx_data = '0;
+    set_tx_err = 1'b0;
+    set_tx_ovf = 1'b0;
     model = '0;
     repeat (3) @(posedge hclk);
     #1 hrst_n = 1'b1;
@@ -90,6 +125,166 @@ module eth_mac_regs_tb ();
     check("loopback", 32'(loopback), 32'(model[1]));
   endtask  // Automatic
 
+  task automatic drive_bus(input logic is_write, input logic is_read, input logic [31:0] a,
+                           input logic [31:0] d, input logic [3:0] s);
+    @(negedge hclk);
+    wen = is_write;
+    ren = is_read;
+    addr = a;
+    wdata = d;
+    strobe = s;
+  endtask  // Automatic
+
+  task automatic bus_idle();
+    drive_bus(1'b0, 1'b0, '0, '0, '0);
+  endtask  // Automatic
+
+  task automatic bus_write(input logic [31:0] a, input logic [31:0] d, input logic [3:0] s);
+    drive_bus(1'b1, 1'b0, a, d, s);
+    @(posedge hclk);
+  endtask  // Automatic
+
+  task automatic check_read(input string name, input logic [31:0] a, input logic [31:0] exp);
+    drive_bus(1'b0, 1'b1, a, '0, '0);
+    @(posedge hclk);
+    check(name, rdata, exp);
+  endtask  // Automatic
+
+  task automatic pulse_flags(input logic [1:0] flags);
+    bus_idle();
+    {set_tx_ovf, set_tx_err} = flags;
+    bus_idle();
+    {set_tx_ovf, set_tx_err} = 2'b00;
+  endtask  // Automatic
+
+  task automatic test_status();
+    for (int i = 0; i < 4; i++) begin
+      bus_idle();
+      {rx_avail, tx_fits} = 2'(i);
+      check_read("status", StatusAddr, 32'(i));
+      bus_write(StatusAddr, ~32'(i), '1);
+      check_read("status after write", StatusAddr, 32'(i));
+    end
+    bus_idle();
+    {rx_avail, tx_fits} = 2'b00;
+  endtask  // Automatic
+
+  task automatic test_flags();
+    for (int i = 0; i < 2; i++) begin
+      logic [1:0] mine = 2'(1 << i);
+      logic [1:0] other = ~mine;
+      pulse_flags(mine);
+      check_read("flag set", FlagsAddr, 32'(mine));
+      bus_idle();
+      repeat (HoldClks) @(posedge hclk);
+      check_read("flag held", FlagsAddr, 32'(mine));
+      bus_write(ClearAddr, ~32'(mine), '1);
+      check_read("flag kept", FlagsAddr, 32'(mine));
+      pulse_flags(other);
+      check_read("both flags set", FlagsAddr, 32'(3));
+      bus_write(ClearAddr, 32'(mine), '1);
+      check_read("flag cleared", FlagsAddr, 32'(other));
+      bus_write(ClearAddr, 32'(other), 4'b0001);
+      check_read("both flags cleared", FlagsAddr, 32'(0));
+    end
+    bus_idle();
+  endtask  // Automatic
+
+  task automatic test_clear_strobe();
+    pulse_flags(2'b11);
+    for (int i = 0; i < 16; i += 2) begin
+      bus_write(ClearAddr, '1, 4'(i));
+      check_read("clear without strobe", FlagsAddr, 32'(3));
+    end
+    bus_write(ClearAddr, '1, '1);
+    bus_idle();
+  endtask  // Automatic
+
+  // Set beats clear
+  task automatic test_set_and_clear();
+    for (int i = 1; i < 4; i++) begin
+      for (int j = 0; j < 2; j++) begin
+        if (j == 1) pulse_flags(2'b11);
+        drive_bus(1'b1, 1'b0, ClearAddr, '1, '1);
+        {set_tx_ovf, set_tx_err} = 2'(i);
+        bus_idle();
+        {set_tx_ovf, set_tx_err} = 2'b00;
+        check_read("set with clear", FlagsAddr, 32'(i));
+        bus_write(ClearAddr, '1, '1);
+      end
+    end
+    bus_idle();
+  endtask  // Automatic
+
+  task automatic test_flags_write();
+    for (int i = 0; i < 4; i++) begin
+      pulse_flags(2'(i));
+      bus_write(FlagsAddr, '1, '1);
+      check_read("flags after ones", FlagsAddr, 32'(i));
+      bus_write(FlagsAddr, '0, '1);
+      check_read("flags after zeros", FlagsAddr, 32'(i));
+      bus_write(ClearAddr, '1, '1);
+    end
+    bus_idle();
+  endtask  // Automatic
+
+  task automatic test_tx_outputs();
+    for (int a = 0; a <= int'(PastAddr); a += 4) begin
+      for (int s = 0; s < 16; s++) begin
+        logic low_half = (2'(s) == 2'b11);
+        logic whole = (s == 15);
+        bus_write(32'(a), $urandom, 4'(s));
+        check("write_tx_len", 32'(write_tx_len), 32'(32'(a) == TxLenAddr && low_half));
+        check("write_tx_data", 32'(write_tx_data), 32'(32'(a) == TxDataAddr && whole));
+        drive_bus(1'b0, 1'b1, 32'(a), $urandom, 4'(s));
+        @(posedge hclk);
+        check("write_tx_len on read", 32'(write_tx_len), 32'(0));
+        check("write_tx_data on read", 32'(write_tx_data), 32'(0));
+        drive_bus(1'b0, 1'b0, 32'(a), $urandom, 4'(s));
+        @(posedge hclk);
+        check("write_tx_len idle", 32'(write_tx_len), 32'(0));
+        check("write_tx_data idle", 32'(write_tx_data), 32'(0));
+      end
+    end
+    bus_idle();
+  endtask  // Automatic
+
+  task automatic test_zero_reads();
+    logic [31:0] addrs[5] = '{ClearAddr, TxLenAddr, TxDataAddr, LaterAddr, PastAddr};
+    pulse_flags(2'b11);
+    {rx_avail, tx_fits} = 2'b11;
+    rx_data = '1;
+    for (int i = 0; i < 5; i++) begin
+      check_read("zero read", addrs[i], 32'(0));
+      bus_write(addrs[i], '1, '1);
+      check_read("zero read after write", addrs[i], 32'(0));
+    end
+    bus_write(ClearAddr, '1, '1);
+    bus_idle();
+    {rx_avail, tx_fits} = 2'b00;
+    rx_data = '0;
+  endtask  // Automatic
+
+  task automatic test_rx_data();
+    for (int i = 0; i < NumReads; i++) begin
+      bus_idle();
+      rx_data  = $urandom | 32'(1);
+      rx_avail = 1'b1;
+      check_read("rx_data", RxDataAddr, rx_data);
+      check("read_rx_data", 32'(read_rx_data), 32'(1));
+      bus_write(RxDataAddr, '1, '1);
+      check("read_rx_data on write", 32'(read_rx_data), 32'(0));
+      check_read("rx_data after write", RxDataAddr, rx_data);
+      check_read("status with rx_data", StatusAddr, 32'(2));
+      check("read_rx_data elsewhere", 32'(read_rx_data), 32'(0));
+      bus_idle();
+      rx_avail = 1'b0;
+      check_read("rx_data with none", RxDataAddr, 32'(0));
+      check("read_rx_data with none", 32'(read_rx_data), 32'(0));
+    end
+    bus_idle();
+  endtask  // Automatic
+
   initial begin
     $dumpfile("tb.vcd");
     $dumpvars(0, eth_mac_regs_tb);
@@ -99,6 +294,15 @@ module eth_mac_regs_tb ();
       bus_op();
       if (12'($urandom) == 12'd0) do_reset();
     end
+    do_reset();
+    test_status();
+    test_flags();
+    test_clear_strobe();
+    test_set_and_clear();
+    test_flags_write();
+    test_tx_outputs();
+    test_zero_reads();
+    test_rx_data();
     do_verdict();
   end
 
