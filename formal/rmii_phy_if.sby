@@ -19,7 +19,9 @@ timeout 900
 cover_small: smtbmc yices
 cover_small_10: smtbmc bitwuzla
 prove_small_100: smtbmc yices
+prove_small_100: smtbmc z3
 prove_small_10: smtbmc yices
+prove_small_10: smtbmc z3
 
 [script]
 prove_small_10: read -define LINE_SPEED_10
