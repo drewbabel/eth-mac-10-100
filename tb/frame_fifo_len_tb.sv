@@ -123,7 +123,8 @@ module frame_fifo_len_bench #(
       .rd_en(rd_en),
       .rd_data(rd_data),
       .rd_last(rd_last),
-      .empty(empty)
+      .empty(empty),
+      .tx_fits()
   );
 
   task automatic do_reset();
