@@ -24,6 +24,12 @@ module eth_mac #(
     input wire [1:0] phy_rxd
 );
 
+  localparam int MinFifoBytes = 1524;  // Full frame and length
+
+  if (FIFO_DEPTH < MinFifoBytes) begin : g_depth_check
+    $error("FIFO_DEPTH has to hold a full-size frame and its length word");
+  end
+
   logic write_tx_len;
   logic write_tx_data;
   logic set_tx_err;
