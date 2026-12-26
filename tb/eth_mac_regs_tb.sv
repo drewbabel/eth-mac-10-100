@@ -5,7 +5,16 @@ module eth_mac_regs_tb ();
   localparam int NumOps = 20000;
   localparam int OpChecks = 5;
   localparam int DirectedChecks = 1045;
-  localparam int MinChecks = NumOps * OpChecks + DirectedChecks;
+  localparam int NumMixed = 20000;
+  localparam int NumRegs = 7;
+  localparam int BusChecks = 5;
+  localparam int AliasSteps = 7;
+  localparam int ResetSteps = 4;
+  localparam int EdgeChecks = 8;
+  localparam int AliasChecks = NumRegs * 32 * AliasSteps * BusChecks;
+  localparam int MixedChecks = (NumMixed + ResetSteps) * BusChecks;
+  localparam int MinChecks =
+      NumOps * OpChecks + DirectedChecks + AliasChecks + MixedChecks + EdgeChecks;
   localparam int NumReads = 16;
   localparam int HoldClks = 4;
 
@@ -44,6 +53,8 @@ module eth_mac_regs_tb ();
   logic read_rx_data;
 
   logic [1:0] model;
+  logic [1:0] ref_ctrl;
+  logic [1:0] ref_flags;
 
   always #5 hclk = ~hclk;
 
@@ -284,6 +295,131 @@ module eth_mac_regs_tb ();
     bus_idle();
   endtask  // Automatic
 
+  function automatic logic [31:0] ref_rdata();
+    logic [31:0] value = '0;
+    if (ren) begin
+      case (addr)
+        32'h00: value[1:0] = ref_ctrl;
+        StatusAddr: value[1:0] = {rx_avail, tx_fits};
+        FlagsAddr: value[1:0] = ref_flags;
+        RxDataAddr: if (rx_avail) value = rx_data;
+        default: value = '0;
+      endcase
+    end
+    return value;
+  endfunction  // Automatic
+
+  task automatic ref_clock();
+    logic [1:0] set = {set_tx_ovf, set_tx_err};
+    logic low_write = wen && strobe[0];
+    for (int i = 0; i < 2; i++) begin
+      if (!hrst_n) ref_flags[i] = 1'b0;
+      else if (set[i]) ref_flags[i] = 1'b1;
+      else if (low_write && addr == ClearAddr && wdata[i]) ref_flags[i] = 1'b0;
+    end
+    if (!hrst_n) ref_ctrl = 2'b00;
+    else if (low_write && addr == 32'h00) ref_ctrl = wdata[1:0];
+  endtask  // Automatic
+
+  task automatic check_bus();
+    check("bus rdata", rdata, ref_rdata());
+    check("bus write_tx_len", 32'(write_tx_len),
+          32'(wen && addr == TxLenAddr && strobe == 4'hF));
+    check("bus write_tx_data", 32'(write_tx_data),
+          32'(wen && addr == TxDataAddr && strobe == 4'hF));
+    check("bus read_rx_data", 32'(read_rx_data), 32'(ren && addr == RxDataAddr && rx_avail));
+    check("bus control", 32'({loopback, speed_100}), 32'(ref_ctrl));
+  endtask  // Automatic
+
+  task automatic bus_step(input logic is_write, input logic is_read, input logic [31:0] a,
+                          input logic [31:0] d, input logic [3:0] s, input logic [1:0] flags,
+                          input logic [1:0] status);
+    drive_bus(is_write, is_read, a, d, s);
+    {set_tx_ovf, set_tx_err} = flags;
+    {rx_avail, tx_fits} = status;
+    rx_data = $urandom;
+    @(posedge hclk);
+    if (hrst_n) check_bus();
+    ref_clock();
+  endtask  // Automatic
+
+  // Reset beats set
+  task automatic reset_step();
+    @(negedge hclk);
+    hrst_n = 1'b0;
+    bus_step(1'b1, 1'b0, 32'h00, '1, '1, 2'b11, 2'b11);
+    bus_idle();
+    hrst_n = 1'b1;
+    {set_tx_ovf, set_tx_err} = 2'b00;
+  endtask  // Automatic
+
+  task automatic test_flags_reset();
+    reset_step();
+    bus_step(1'b1, 1'b0, 32'h00, '1, '1, 2'b11, 2'b00);
+    bus_step(1'b0, 1'b1, FlagsAddr, '0, '0, 2'b00, 2'b00);
+    reset_step();
+    bus_step(1'b0, 1'b1, FlagsAddr, '0, '0, 2'b00, 2'b00);
+    bus_step(1'b0, 1'b1, 32'h00, '0, '0, 2'b00, 2'b00);
+  endtask  // Automatic
+
+  // One address bit wrong
+  task automatic test_alias();
+    logic [31:0] addrs[NumRegs] = '{
+        32'h00,
+        StatusAddr,
+        FlagsAddr,
+        ClearAddr,
+        TxLenAddr,
+        TxDataAddr,
+        RxDataAddr
+    };
+    for (int i = 0; i < NumRegs; i++) begin
+      for (int b = 0; b < 32; b++) begin
+        logic [31:0] near = addrs[i] ^ (32'(1) << b);
+        bus_step(1'b1, 1'b0, 32'h00, '0, '1, 2'b11, 2'b11);
+        bus_step(1'b1, 1'b0, near, '1, '1, 2'b00, 2'b11);
+        bus_step(1'b0, 1'b1, FlagsAddr, '1, '1, 2'b00, 2'b11);
+        bus_step(1'b0, 1'b1, 32'h00, '1, '1, 2'b00, 2'b11);
+        bus_step(1'b1, 1'b0, 32'h00, '1, '1, 2'b11, 2'b11);
+        bus_step(1'b0, 1'b1, near, '1, '1, 2'b00, 2'b11);
+        bus_step(1'b0, 1'b0, near, '1, '1, 2'b00, 2'b11);
+      end
+    end
+  endtask  // Automatic
+
+  task automatic test_mixed();
+    for (int i = 0; i < NumMixed; i++) begin
+      logic is_write = 1'($urandom);
+      logic is_read = !is_write && (2'($urandom) != 2'b00);
+      logic [31:0] a = 32'(3'($urandom)) << 2;
+      logic [3:0] s = 1'($urandom) ? 4'hF : 4'($urandom);
+      logic [1:0] flags = (2'($urandom) == 2'b00) ? 2'($urandom) : 2'b00;
+      if (2'($urandom) == 2'b00) a ^= 32'(1) << 5'($urandom);
+      if (8'($urandom) == 8'd0) reset_step();
+      bus_step(is_write, is_read, a, $urandom, s, flags, 2'($urandom));
+    end
+  endtask  // Automatic
+
+  // Pulse between rising edges
+  task automatic test_clock_edge();
+    reset_step();
+    for (int i = 0; i < EdgeChecks / 2; i++) begin
+      @(posedge hclk);
+      wen <= 1'b1;
+      addr <= 32'h00;
+      wdata <= '1;
+      strobe <= '1;
+      {set_tx_ovf, set_tx_err} <= 2'b11;
+      @(negedge hclk);
+      wen <= 1'b0;
+      {set_tx_ovf, set_tx_err} <= 2'b00;
+      @(posedge hclk);
+      check("control between edges", 32'({loopback, speed_100}), 32'(0));
+      check_read("flags between edges", FlagsAddr, 32'(0));
+    end
+    bus_idle();
+  endtask  // Automatic
+
   initial begin
     $dumpfile("tb.vcd");
     $dumpvars(0, eth_mac_regs_tb);
@@ -302,6 +438,10 @@ module eth_mac_regs_tb ();
     test_tx_outputs();
     test_zero_reads();
     test_rx_data();
+    test_clock_edge();
+    test_flags_reset();
+    test_alias();
+    test_mixed();
     do_verdict();
   end
 
