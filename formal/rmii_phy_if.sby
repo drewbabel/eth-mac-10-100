@@ -8,7 +8,7 @@ prove_small_10
 cover_small: mode cover
 cover_small: depth 200
 cover_small_10: mode cover
-cover_small_10: depth 1000
+cover_small_10: depth 1100
 prove_small_100: mode prove
 prove_small_100: depth 24
 prove_small_10: mode prove

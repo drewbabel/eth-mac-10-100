@@ -45,7 +45,7 @@ module rmii_phy_if #(
 
 `ifdef RMII_PHY_IF_LINK
   logic [7:0] f_cnt;
-  logic [2:0] f_txs;
+  logic [2:0] f_txstate;
   logic [1:0] f_txp;
   logic [7:0] f_txb;
   logic [7:0] f_txdb;
@@ -54,7 +54,6 @@ module rmii_phy_if #(
   logic [31:0] f_txcrc;
   logic [15:0] f_txlow;
   logic f_txtq;
-  logic f_txnf;
   logic [15:0] f_txticks;
   logic f_rif;
   logic [1:0] f_rxp;
@@ -92,7 +91,7 @@ module rmii_phy_if #(
       .GAP_BYTES(GAP_BYTES)
   ) u_tx (
 `ifdef RMII_PHY_IF_LINK
-      .f_state(f_txs),
+      .f_state(f_txstate),
       .f_pair_cnt(f_txp),
       .f_byte_cnt(f_txb),
       .f_data_byte(f_txdb),
@@ -101,7 +100,6 @@ module rmii_phy_if #(
       .f_crc_out(f_txcrc),
       .f_low_cnt(f_txlow),
       .f_tick_seen(f_txtq),
-      .f_no_frame(f_txnf),
       .f_state_ticks(f_txticks),
 `endif
       .clk(clk),
@@ -253,6 +251,11 @@ module rmii_phy_if #(
     f_body = (nd < 3'd3) ? 4'd3 : {1'b0, nd};
   endfunction
 
+  logic f_rst_gap = 1'b1;  // Gap after reset
+  logic [2:0] f_txs;
+
+  assign f_txs = f_rst_gap ? SIdle : f_txstate;
+
   logic [3:0] f_bpos = '0;
   logic [1:0] f_wf = '0;
   logic [2:0] f_nd = '0;
@@ -291,6 +294,7 @@ module rmii_phy_if #(
 
   always @(posedge clk) begin
     if (!rst_n) begin
+      f_rst_gap <= 1'b1;
       f_bpos <= '0;
       f_wf <= '0;
       f_nd <= '0;
@@ -364,7 +368,10 @@ module rmii_phy_if #(
         if (f_txs == SStart) f_bpos <= '0;
         else if ((f_txs == SData || f_txs == SPad || f_txs == SCrc) && f_txp == 2'd3)
           f_bpos <= f_bpos + 1'b1;
-        if (f_txs == SGap && f_txp == 2'd3 && f_txb == 8'(GAP_BYTES - 1)) f_wf <= f_sat1(f_wf);
+        if (f_txstate == SGap && f_txp == 2'd3 && f_txb == 8'(GAP_BYTES - 1)) begin
+          f_rst_gap <= 1'b0;
+          if (!f_rst_gap) f_wf <= f_sat1(f_wf);
+        end
       end
     end
   end
@@ -423,11 +430,12 @@ module rmii_phy_if #(
     if (f_past_valid && rst_n) begin
       // Transmitter
       assert (!f_txu);
-      assert (f_txs <= SGap);
-      if (f_txs == SIdle) assert (f_txp == 2'd0 && f_txb == 8'd0);
+      assert (f_txstate <= SGap);
+      if (f_rst_gap) assert (f_txstate == SGap);
+      if (f_txstate == SIdle) assert (f_txp == 2'd0 && f_txb == 8'd0);
       if (f_txs == SPre) assert (f_txb <= 8'd1);
       if (f_txs == SStart) assert (f_txb == 8'd0);
-      if (f_txs == SGap) assert (f_txb <= 8'd1);
+      if (f_txstate == SGap) assert (f_txb <= 8'd1);
       if (f_txs == SPre || f_txs == SStart) assert (tx_valid);
       assert (f_in_frame == (f_txs == SData && !f_txdl));
       if (f_txs == SData && !f_txdl) assert ({1'b0, f_tx_cnt} == f_bpos + 1'b1);
@@ -459,28 +467,24 @@ module rmii_phy_if #(
       if (f_wf < f_pk) assert (!f_have);
 
       // State tick counter
-      if (f_txs == SPre || f_txs == SStart || f_txs == SCrc || f_txs == SGap)
+      if (f_txs == SPre || f_txs == SStart || f_txs == SCrc || f_txstate == SGap)
         assert (f_txticks == {12'd0, f_tpos});
       if (f_txs == SPad)
         assert (f_txticks == {10'd0, f_bpos - {1'b0, f_nd}, f_txp});
 
       // Gap counter
-      if (f_wf != 2'd0) assert (!f_txnf);
-      if (f_txs == SIdle && f_wf == 2'd0) assert (f_txnf);
-      if (f_txs == SPre && f_tpos == 4'd0 && f_wf == 2'd0) assert (f_txnf);
-      if (f_txs == SPre && f_tpos == 4'd1 && f_wf == 2'd0 && !f_txtq) assert (!f_txnf);
-      if (f_txs != SIdle && !(f_txs == SPre && f_tpos <= 4'd1)) assert (!f_txnf);
-      if (!f_txnf) begin
-        if (f_txs == SIdle) assert (f_txlow >= 16'(4 * GAP_BYTES - 1) + {15'd0, !f_txtq});
-        if (f_txs == SPre && f_tpos == 4'd0) assert (f_txlow >= 16'(4 * GAP_BYTES) + {15'd0, !f_txtq});
-        if (f_txs == SPre && f_tpos == 4'd1)
-          assert (f_txtq ? f_txlow >= 16'(4 * GAP_BYTES) : f_txlow == 16'd0);
-        if ((f_txs == SPre && f_tpos >= 4'd2) || f_txs == SStart || f_txs == SData ||
-            f_txs == SPad || f_txs == SCrc || (f_txs == SGap && f_tpos == 4'd0))
-          assert (f_txlow == 16'd0);
-        if (f_txs == SGap && f_tpos != 4'd0)
-          assert (f_txlow == {12'd0, f_tpos} - 16'd1 + {15'd0, !f_txtq});
-      end
+      if (f_rst_gap) assert (f_wf == 2'd0);
+      if (f_rst_gap) assert ({1'b0, f_txlow} + 17'(f_txtq) >= {13'd0, f_tpos});
+      if (f_txstate == SIdle) assert (f_txlow >= 16'(4 * GAP_BYTES - 1) + {15'd0, !f_txtq});
+      if (f_txs == SPre && f_tpos == 4'd0)
+        assert (f_txlow >= 16'(4 * GAP_BYTES) + {15'd0, !f_txtq});
+      if (f_txs == SPre && f_tpos == 4'd1)
+        assert (f_txtq ? f_txlow >= 16'(4 * GAP_BYTES) : f_txlow == 16'd0);
+      if ((f_txs == SPre && f_tpos >= 4'd2) || f_txs == SStart || f_txs == SData ||
+          f_txs == SPad || f_txs == SCrc || (f_txs == SGap && f_tpos == 4'd0))
+        assert (f_txlow == 16'd0);
+      if (f_txs == SGap && f_tpos != 4'd0)
+        assert (f_txlow == {12'd0, f_tpos} - 16'd1 + {15'd0, !f_txtq});
 
       // Pins and synchronizer
       assert (phy_tx_en == f_send(g0_st));
