@@ -16,6 +16,7 @@ module frame_fifo #(
     input  wire              wr_bad,
     input  wire  [     10:0] wr_len,
     output logic             full,
+    output logic             tx_fits,
 
     // Read
     input wire rd_clk,
@@ -26,6 +27,10 @@ module frame_fifo #(
     output logic             rd_last,
     output logic             empty
 );
+
+  localparam int MaxLenBytes = 1518;  // Ethernet maximum
+  localparam int BytesPerWord = 4;
+  localparam int MaxDataWords = (MaxLenBytes + BytesPerWord - 1) / BytesPerWord;
 
   localparam logic [AW:0] LenStep = (AW + 1)'(LEN_ENTRIES);
 
@@ -51,7 +56,7 @@ module frame_fifo #(
   logic [             AW:0] wr_frame_cnt;
   logic [             AW:0] wr_frame_cnt_gray;
   logic [             AW:0] rd_gray_sync;
-  logic [             AW:0] rd_ptr_wr;
+  logic [             AW:0] rd_ptr_wr;  // rd_ptr in wr clk
 
   logic [             AW:0] rd_ptr;
   logic [             AW:0] rd_ptr_next;
@@ -85,6 +90,9 @@ module frame_fifo #(
   assign rd_ptr_wr = gray2bin(rd_gray_sync);
   assign wr_fill_cnt = wr_ptr - rd_ptr_wr;
   assign full = (wr_fill_cnt >= ($bits(wr_fill_cnt))'(DEPTH - LEN_ENTRIES));
+
+  // +1 for length
+  assign tx_fits = (($bits(wr_ptr))'(DEPTH) - wr_fill_cnt >= ($bits(wr_ptr))'(MaxDataWords + 1));
 
   always_comb begin
     mem_wr_en = write_word || write_frame_len;
