@@ -80,6 +80,13 @@ module eth_mac_bench #(
   localparam int SettleClks = 400;
   localparam int LongPauseClks = 2000;
 
+  localparam logic [31:0] CtrlAddr = 32'h00;
+  localparam logic [31:0] StatusAddr = 32'h04;
+  localparam logic [31:0] FlagsAddr = 32'h08;
+  localparam logic [31:0] TxLenAddr = 32'h14;
+  localparam logic [31:0] TxDataAddr = 32'h18;
+  localparam logic [31:0] RxDataAddr = 32'h1C;
+
   logic clk = 0;
   logic hclk = 0;
   logic rst_n;
@@ -93,14 +100,7 @@ module eth_mac_bench #(
   logic [31:0] rdata;
   logic error;
   logic request_stall;
-  logic tx_valid;
-  logic tx_ready;
-  logic [31:0] tx_data;
-  logic tx_last;
-  logic rx_valid;
-  logic rx_ready = 1'b0;
-  logic [31:0] rx_data;
-  logic rx_last;
+  logic bus_busy = 1'b0;
   logic phy_tx_en;
   logic [1:0] phy_txd;
   logic phy_crs_dv;
@@ -112,7 +112,6 @@ module eth_mac_bench #(
   int word_offset[NUM_FRAMES];
 
   int div = 1;
-  int taken = 0;
   int mon_out = 0;
   int pin_frame = 0;
   int pin_pair = 0;
@@ -141,14 +140,6 @@ module eth_mac_bench #(
       .rdata(rdata),
       .error(error),
       .request_stall(request_stall),
-      .tx_valid(tx_valid),
-      .tx_ready(tx_ready),
-      .tx_data(tx_data),
-      .tx_last(tx_last),
-      .rx_valid(rx_valid),
-      .rx_ready(rx_ready),
-      .rx_data(rx_data),
-      .rx_last(rx_last),
       .phy_tx_en(phy_tx_en),
       .phy_txd(phy_txd),
       .phy_crs_dv(phy_crs_dv),
@@ -169,28 +160,43 @@ module eth_mac_bench #(
     addr = '0;
     wdata = '0;
     strobe = '0;
-    tx_valid = 1'b0;
-    tx_data = '0;
-    tx_last = 1'b0;
     repeat (5) @(posedge clk);
     repeat (5) @(posedge hclk);
     #1 rst_n = 1'b1;
     hrst_n = 1'b1;
   endtask  // Automatic
 
-  task automatic write_ctrl();
-    @(posedge hclk);
+  // One bus access
+  task automatic write_reg(input logic [31:0] reg_addr, input logic [31:0] data);
+    while (bus_busy) @(posedge hclk);
+    bus_busy = 1'b1;
     #1 wen = 1'b1;
-    addr   = '0;
-    wdata  = 32'({LOOPBACK, speed_100});
+    addr   = reg_addr;
+    wdata  = data;
     strobe = 4'hF;
+    #1 check("no stall", 32'({error, request_stall}), 32'(0));
     @(posedge hclk);
     #1 wen = 1'b0;
-    ren = 1'b1;
-    #1 check("ctrl readback", rdata, 32'({LOOPBACK, speed_100}));
+    bus_busy = 1'b0;
+  endtask  // Automatic
+
+  task automatic read_reg(input logic [31:0] reg_addr, output logic [31:0] data);
+    while (bus_busy) @(posedge hclk);
+    bus_busy = 1'b1;
+    #1 ren = 1'b1;
+    addr = reg_addr;
+    #1 data = rdata;
     check("no stall", 32'({error, request_stall}), 32'(0));
     @(posedge hclk);
     #1 ren = 1'b0;
+    bus_busy = 1'b0;
+  endtask  // Automatic
+
+  task automatic write_ctrl();
+    logic [31:0] data;
+    write_reg(CtrlAddr, 32'({LOOPBACK, speed_100}));
+    read_reg(CtrlAddr, data);
+    check("ctrl readback", data, 32'({LOOPBACK, speed_100}));
     repeat (4) @(posedge clk);
   endtask  // Automatic
 
@@ -202,8 +208,50 @@ module eth_mac_bench #(
     end
   endtask  // Automatic
 
+  task automatic wait_tx_fits();
+    logic [31:0] status;
+    read_reg(StatusAddr, status);
+    while (!status[0]) begin
+      @(posedge hclk);
+      read_reg(StatusAddr, status);
+    end
+  endtask  // Automatic
+
+  task automatic check_idle();
+    logic [31:0] data;
+    read_reg(FlagsAddr, data);
+    check("flags", data, 32'(0));
+    read_reg(StatusAddr, data);
+    check("status", data, 32'(1));
+  endtask  // Automatic
+
+  // Length then words
+  task automatic read_frame();
+    logic [31:0] data;
+    int exp_len = 0;
+    int num_words = 1;
+    read_reg(StatusAddr, data);
+    if (data[1]) begin
+      while (!expect_mem[mon_out+num_words-1][35]) begin
+        exp_len += 4;
+        num_words++;
+      end
+      exp_len += int'(expect_mem[mon_out+num_words-1][34:32]);
+      read_reg(RxDataAddr, data);
+      check("length", data, exp_len);
+      repeat (num_words) begin
+        if (2'($urandom) == 2'd0) @(posedge hclk);
+        read_reg(RxDataAddr, data);
+        lane_mask = (expect_mem[mon_out][34:32] == 3'd4) ? '1 :
+            (32'd1 << (8 * expect_mem[mon_out][34:32])) - 1;
+        check("word", data & lane_mask, expect_mem[mon_out][31:0] & lane_mask);
+        mon_out++;
+      end
+    end
+    repeat (1 + int'(4'($urandom))) @(posedge hclk);
+  endtask  // Automatic
+
   task automatic send_frame(input int f);
-    int t0 = taken;
     int frame_div = int'(frame_mem[f][71:64]);
     int len = int'(frame_mem[f][15:0]);
     if (frame_div != div) begin
@@ -214,22 +262,12 @@ module eth_mac_bench #(
       write_ctrl();
     end
     repeat (int'(frame_mem[f][63:48])) @(posedge hclk);
+    wait_tx_fits();
     for (int i = 0; i < len; i++) begin
-      if (3'($urandom) == 3'd0) begin
-        #1 tx_valid = 1'b0;
-        repeat (1 + int'(6'($urandom))) @(posedge hclk);
-      end
-      if (8'($urandom) == 8'd0) begin
-        #1 tx_valid = 1'b0;
-        repeat (LongPauseClks) @(posedge hclk);
-      end
-      #1 tx_valid = 1'b1;
-      tx_data = word_mem[word_offset[f]+i];
-      tx_last = (i == len - 1);
-      wait (taken == t0 + i + 1);
+      if (3'($urandom) == 3'd0) repeat (1 + int'(6'($urandom))) @(posedge hclk);
+      if (8'($urandom) == 8'd0) repeat (LongPauseClks) @(posedge hclk);
+      write_reg((i == 0) ? TxLenAddr : TxDataAddr, word_mem[word_offset[f]+i]);
     end
-    #1 tx_valid = 1'b0;
-    tx_last = 1'b0;
   endtask  // Automatic
 
   initial begin
@@ -249,12 +287,14 @@ module eth_mac_bench #(
     wait (mon_out == NUM_OUT);
     repeat (SettleClks) @(posedge clk);
     check("outputs", 32'(mon_out), 32'(NUM_OUT));
+    check_idle();
     done = 1'b1;
   end
 
-  always @(posedge hclk) begin
-    if (tx_valid && tx_ready) taken <= taken + 1;
-    rx_ready <= 2'($urandom) != 2'b00;
+  initial begin
+    wait (hrst_n === 1'b0);
+    wait (hrst_n === 1'b1);
+    forever read_frame();
   end
 
   always begin
@@ -268,23 +308,13 @@ module eth_mac_bench #(
   end
 
   always @(posedge hclk) begin
-    if (rx_more) check("rx back to back", 32'(rx_valid), 32'(1));
-    rx_more <= rx_valid && rx_ready && !dut.rx_empty;
+    if (rx_more) check("rx back to back", 32'(dut.rx_avail), 32'(1));
+    rx_more <= dut.read_rx_data && !dut.rx_empty;
   end
 
   always @(posedge clk) begin
     if (tx_more) check("tx back to back", 32'(dut.tx_word_valid), 32'(1));
     tx_more <= dut.tx_word_valid && dut.tx_word_ready && !dut.tx_empty;
-  end
-
-  always @(posedge hclk) begin
-    if (rx_valid && rx_ready) begin
-      lane_mask = (expect_mem[mon_out][34:32] == 3'd4) ? '1 :
-          (32'd1 << (8 * expect_mem[mon_out][34:32])) - 1;
-      check("word", rx_data & lane_mask, expect_mem[mon_out][31:0] & lane_mask);
-      check("last", 32'(rx_last), 32'(expect_mem[mon_out][35]));
-      mon_out <= mon_out + 1;
-    end
   end
 
 endmodule
