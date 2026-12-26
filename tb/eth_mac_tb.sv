@@ -143,6 +143,10 @@ module eth_mac_bench #(
   logic [31:0] lane_mask;
 
   logic auto_read = 1'b1;
+  int cuts = 0;
+  int cuts_ff = 0;
+  int cuts_seen = 0;
+  logic cut;
   int len_queue[$];
   int line_frame = 0;
   int frame_clk = 0;
@@ -686,12 +690,22 @@ module eth_mac_bench #(
 
   always @(posedge clk) begin
     if (tx_more) check("tx back to back", 32'(dut.tx_word_valid), 32'(1));
-    tx_more <= rst_n && dut.tx_word_valid && dut.tx_word_ready && !dut.tx_empty;
+    tx_more <= !cut && dut.tx_word_valid && dut.tx_word_ready && !dut.tx_empty;
   end
+
+  // Reset cuts the line
+  always @(negedge rst_n, negedge hrst_n) cuts++;
+
+  always @(posedge clk) begin
+    cuts_ff   <= cuts;
+    cuts_seen <= cuts_ff;
+  end
+
+  assign cut = !rst_n || cuts != cuts_seen;
 
   // Pair rate on pins
   always @(posedge clk) begin
-    if (!rst_n) begin
+    if (cut) begin
       len_queue.delete();
       line_seen = 1'b0;
       gap_clks  = 0;

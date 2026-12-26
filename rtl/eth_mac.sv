@@ -30,6 +30,9 @@ module eth_mac #(
     $error("FIFO_DEPTH has to hold a full-size frame and its length word");
   end
 
+  logic line_rst_n;
+  logic host_rst_n;
+
   logic write_tx_len;
   logic write_tx_data;
   logic set_tx_err;
@@ -41,6 +44,7 @@ module eth_mac #(
   logic tx_wr_bad;
   logic tx_full;
   logic tx_fits;
+  logic tx_open;
   logic tx_empty;
   logic tx_rd_en;
   logic [31:0] tx_rd_data;
@@ -73,6 +77,16 @@ module eth_mac #(
   logic speed_100;
   logic loopback;
 
+  // Both sides reset together
+  fifo_reset u_fifo_reset (
+      .clk(clk),
+      .rst_n(rst_n),
+      .hclk(hclk),
+      .hrst_n(hrst_n),
+      .line_rst_n(line_rst_n),
+      .host_rst_n(host_rst_n)
+  );
+
   eth_mac_regs u_regs (
       .hclk(hclk),
       .hrst_n(hrst_n),
@@ -86,7 +100,7 @@ module eth_mac #(
       .request_stall(request_stall),
       .speed_100(reg_speed_100),
       .loopback(reg_loopback),
-      .tx_fits(tx_fits),
+      .tx_fits(tx_fits && tx_open),
       .rx_avail(rx_avail),
       .rx_data(rx_rd_data),
       .set_tx_err(set_tx_err),
@@ -108,7 +122,7 @@ module eth_mac #(
   // Bus to line
   mm_to_stream u_mm_to_stream (
       .hclk(hclk),
-      .hrst_n(hrst_n),
+      .hrst_n(host_rst_n),
       .write_tx_len(write_tx_len),
       .write_tx_data(write_tx_data),
       .wdata(wdata),
@@ -126,7 +140,7 @@ module eth_mac #(
       .DEPTH(FIFO_DEPTH / 4)
   ) u_tx_fifo (
       .wr_clk(hclk),
-      .wr_rst_n(hrst_n),
+      .wr_rst_n(host_rst_n),
       .wr_en(tx_wr_en),
       .wr_data(tx_wr_data),
       .wr_last(tx_wr_last),
@@ -135,18 +149,21 @@ module eth_mac #(
       .full(tx_full),
       .tx_fits(tx_fits),
       .rd_clk(clk),
-      .rd_rst_n(rst_n),
+      .rd_rst_n(line_rst_n),
       .rd_en(tx_rd_en),
       .rd_data(tx_rd_data),
       .rd_last(),
       .empty(tx_empty)
   );
 
+  // No room in reset
+  always_ff @(posedge hclk) tx_open <= host_rst_n;
+
   // Read ahead
   assign tx_rd_en = !tx_empty && (!tx_word_valid || tx_word_ready);
 
   always_ff @(posedge clk) begin
-    if (!rst_n) begin
+    if (!line_rst_n) begin
       tx_word_valid <= 1'b0;
     end else if (tx_rd_en) begin
       tx_word_valid <= 1'b1;
@@ -157,7 +174,7 @@ module eth_mac #(
 
   word_to_bytes u_splitter (
       .clk(clk),
-      .rst_n(rst_n),
+      .rst_n(line_rst_n),
       .word_valid(tx_word_valid),
       .word_ready(tx_word_ready),
       .word_data(tx_rd_data),
@@ -169,7 +186,7 @@ module eth_mac #(
 
   rmii_phy_if u_line (
       .clk(clk),
-      .rst_n(rst_n),
+      .rst_n(line_rst_n),
       .speed_100(speed_100),
       .loopback(loopback),
       .tx_valid(line_tx_valid),
@@ -189,7 +206,7 @@ module eth_mac #(
   // Line to bus
   bytes_to_word u_packer (
       .clk(clk),
-      .rst_n(rst_n),
+      .rst_n(line_rst_n),
       .byte_valid(line_rx_valid),
       .byte_ready(),
       .byte_data(line_rx_data),
@@ -209,7 +226,7 @@ module eth_mac #(
       .LEN_ENTRIES(1)
   ) u_rx_fifo (
       .wr_clk(clk),
-      .wr_rst_n(rst_n),
+      .wr_rst_n(line_rst_n),
       .wr_en(rx_word_valid),
       .wr_data(rx_word_data),
       .wr_last(rx_word_last),
@@ -218,7 +235,7 @@ module eth_mac #(
       .full(),
       .tx_fits(),
       .rd_clk(hclk),
-      .rd_rst_n(hrst_n),
+      .rd_rst_n(host_rst_n),
       .rd_en(rx_rd_en),
       .rd_data(rx_rd_data),
       .rd_last(),
@@ -229,7 +246,7 @@ module eth_mac #(
   assign rx_rd_en = !rx_empty && (!rx_avail || read_rx_data);
 
   always_ff @(posedge hclk) begin
-    if (!hrst_n) begin
+    if (!host_rst_n) begin
       rx_avail <= 1'b0;
     end else if (rx_rd_en) begin
       rx_avail <= 1'b1;
