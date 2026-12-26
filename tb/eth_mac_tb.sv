@@ -9,11 +9,15 @@ module eth_mac_tb ();
   localparam int NumLineClks = 301552;
   localparam int MinLineChecks = 2 * NumLineClks;
   localparam int MinDirectedChecks = 207_000;
+  localparam int MinResetChecks = 200_000;
+  localparam int MinResetRounds = 49;
   localparam int TimeoutClks = 2_000_000;
 
   int checks;
   int line_checks;
   int directed_checks;
+  int reset_checks;
+  int reset_rounds;
   int errors;
   int max_errors;
 
@@ -35,14 +39,29 @@ module eth_mac_tb ();
       .EXPECT_FILE("tb/eth_mac_expect_wire.hex")
   ) wire_bench ();
 
+  eth_mac_bench #(
+      .LOOPBACK  (1'b0),
+      .FIFO_DEPTH(2048),
+      .COLD_START(1'b1),
+      .NUM_FRAMES(NumFrames),
+      .NUM_WORDS (NumWords),
+      .NUM_OUT   (WireNumOut),
+      .EXPECT_FILE("tb/eth_mac_expect_wire.hex")
+  ) cold_bench ();
+
   task automatic do_verdict();
-    checks = loop_bench.checks + wire_bench.checks;
-    errors = loop_bench.errors + wire_bench.errors;
+    checks = loop_bench.checks + wire_bench.checks + cold_bench.checks;
+    errors = loop_bench.errors + wire_bench.errors + cold_bench.errors;
     line_checks = loop_bench.line_checks + wire_bench.line_checks;
     directed_checks = wire_bench.directed_checks;
+    reset_checks = cold_bench.reset_checks;
+    reset_rounds = cold_bench.reset_rounds;
     if (line_checks < MinLineChecks || directed_checks < MinDirectedChecks) begin
       $fatal(1, "TB UNDER-RAN: %0d line and %0d directed checks, expected at least %0d and %0d",
              line_checks, directed_checks, MinLineChecks, MinDirectedChecks);
+    end else if (reset_checks < MinResetChecks || reset_rounds < MinResetRounds) begin
+      $fatal(1, "TB UNDER-RAN: %0d reset checks and %0d rounds, expected at least %0d and %0d",
+             reset_checks, reset_rounds, MinResetChecks, MinResetRounds);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -54,7 +73,7 @@ module eth_mac_tb ();
   initial begin
     $dumpfile("tb.vcd");
     $dumpvars(0, eth_mac_tb);
-    wait (loop_bench.done && wire_bench.done);
+    wait (loop_bench.done && wire_bench.done && cold_bench.done);
     do_verdict();
   end
 
@@ -66,8 +85,9 @@ module eth_mac_tb ();
 
   initial begin
     if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
-      wait (loop_bench.errors + wire_bench.errors >= max_errors);
-      $fatal(1, "TB STOPPED: %0d mismatches", loop_bench.errors + wire_bench.errors);
+      wait (loop_bench.errors + wire_bench.errors + cold_bench.errors >= max_errors);
+      $fatal(1, "TB STOPPED: %0d mismatches",
+             loop_bench.errors + wire_bench.errors + cold_bench.errors);
     end
   end
 
@@ -76,6 +96,7 @@ endmodule
 module eth_mac_bench #(
     parameter logic LOOPBACK = 1'b1,
     parameter int FIFO_DEPTH = 2048,
+    parameter logic COLD_START = 1'b0,
     parameter int NUM_FRAMES = 1,
     parameter int NUM_WORDS = 1,
     parameter int NUM_OUT = 1,
@@ -85,6 +106,8 @@ module eth_mac_bench #(
   int checks = 0;
   int line_checks = 0;
   int directed_checks = 0;
+  int reset_checks = 0;
+  int reset_rounds = 0;
   int errors = 0;
 
   localparam int SettleClks = 400;
@@ -98,6 +121,9 @@ module eth_mac_bench #(
   localparam int MaxLenBytes = 1518;
   localparam int LineExtraBytes = 12;  // Preamble start and checksum
   localparam int GapPairs = 48;
+  localparam int HoldPolls = 12;
+  localparam int NumRandomResets = 24;
+  localparam logic [31:0] CrcPoly = 32'hEDB8_8320;  // Reflected
 
   localparam logic [31:0] CtrlAddr = 32'h00;
   localparam logic [31:0] StatusAddr = 32'h04;
@@ -142,11 +168,17 @@ module eth_mac_bench #(
   logic tx_more = 1'b0;
   logic [31:0] lane_mask;
 
-  logic auto_read = 1'b1;
+  logic auto_read = !COLD_START;
+  logic clk_run = !COLD_START;
+  logic hclk_run = 1'b1;
+  logic step_clk = 1'b0;
   int cuts = 0;
   int cuts_ff = 0;
   int cuts_seen = 0;
   logic cut;
+  logic peer_on = 1'b0;
+  logic peer_crs_dv = 1'b0;
+  logic [1:0] peer_rxd = 2'b00;
   int len_queue[$];
   int line_frame = 0;
   int frame_clk = 0;
@@ -160,8 +192,8 @@ module eth_mac_bench #(
   logic ren_early;
   logic ren_mid;
 
-  always #5 clk = ~clk;
-  always #7 hclk = ~hclk;
+  always #5 if (clk_run) clk = ~clk;
+  always #7 if (hclk_run) hclk = ~hclk;
 
   eth_mac #(
       .FIFO_DEPTH(FIFO_DEPTH)
@@ -184,10 +216,10 @@ module eth_mac_bench #(
       .phy_rxd(phy_rxd)
   );
 
-  assign flip_now = !LOOPBACK && phy_tx_en && pin_frame < NUM_FRAMES &&
+  assign flip_now = !LOOPBACK && auto_read && phy_tx_en && pin_frame < NUM_FRAMES &&
       frame_mem[pin_frame][31:16] != '0 && pin_pair == int'(frame_mem[pin_frame][31:16]);
-  assign phy_crs_dv = LOOPBACK ? 1'b0 : phy_tx_en;
-  assign phy_rxd = LOOPBACK ? 2'b00 : phy_txd ^ {1'b0, flip_now};
+  assign phy_crs_dv = LOOPBACK ? 1'b0 : peer_on ? peer_crs_dv : phy_tx_en;
+  assign phy_rxd = LOOPBACK ? 2'b00 : peer_on ? peer_rxd : phy_txd ^ {1'b0, flip_now};
 
   task automatic do_reset();
     rst_n = 1'b0;
@@ -202,6 +234,19 @@ module eth_mac_bench #(
     repeat (5) @(posedge hclk);
     #1 rst_n = 1'b1;
     hrst_n = 1'b1;
+  endtask  // Automatic
+
+  // Line clock not running
+  task automatic do_cold_reset();
+    rst_n = 1'b0;
+    hrst_n = 1'b0;
+    wen = 1'b0;
+    ren = 1'b0;
+    addr = '0;
+    wdata = '0;
+    strobe = '0;
+    repeat (5) @(posedge hclk);
+    #1 hrst_n = 1'b1;
   endtask  // Automatic
 
   // One bus access
@@ -624,6 +669,244 @@ module eth_mac_bench #(
     check_quiet(32'(0));
   endtask  // Automatic
 
+  function automatic logic [31:0] crc_byte(input logic [31:0] crc, input logic [7:0] data);
+    crc_byte = crc ^ 32'(data);
+    repeat (8) crc_byte = crc_byte[0] ? (crc_byte >> 1) ^ CrcPoly : crc_byte >> 1;
+  endfunction
+
+  task automatic peer_byte(input logic [7:0] data);
+    for (int p = 0; p < PairsPerByte; p++) begin
+      @(negedge clk);
+      peer_crs_dv = 1'b1;
+      peer_rxd = data[2*p+:2];
+    end
+  endtask  // Automatic
+
+  // Frame from other end
+  task automatic peer_frame(input int tag, input int len);
+    logic [31:0] crc = '1;
+    logic [31:0] word;
+    peer_on = 1'b1;
+    repeat (7) peer_byte(8'h55);
+    peer_byte(8'hD5);
+    for (int k = 0; k < len; k++) begin
+      word = test_word(tag, k / 4) >> (8 * (k % 4));
+      crc  = crc_byte(crc, word[7:0]);
+      peer_byte(word[7:0]);
+    end
+    crc = ~crc;
+    for (int k = 0; k < 4; k++) peer_byte(8'(crc >> (8 * k)));
+    @(negedge clk);
+    peer_crs_dv = 1'b0;
+    peer_rxd = 2'b00;
+    repeat (GapPairs) @(negedge clk);
+    peer_on = 1'b0;
+  endtask  // Automatic
+
+  // Bus answers in reset
+  task automatic check_hold(input logic [31:0] exp_flags);
+    logic [31:0] ctrl;
+    @(posedge hclk);
+    repeat (HoldPolls) begin
+      ctrl = 32'(2'($urandom));
+      check_reg("status in reset", StatusAddr, 32'(0));
+      check_reg("data in reset", RxDataAddr, 32'(0));
+      write_reg(CtrlAddr, ctrl);
+      check_reg("ctrl in reset", CtrlAddr, ctrl);
+    end
+    check_reg("flags in reset", FlagsAddr, exp_flags);
+    clear_flags();
+    write_reg(TxLenAddr, 32'(64));
+    check_reg("length in reset", FlagsAddr, 32'(0));
+    write_reg(TxDataAddr, 32'(7));
+    check_reg("word in reset", FlagsAddr, 32'(1));
+    clear_flags();
+    write_reg(CtrlAddr, 32'(1));
+    reset_rounds++;
+  endtask  // Automatic
+
+  // Both ways
+  task automatic check_new_frames(input int tag);
+    int len = 1 + int'(7'($urandom));
+    div = 1;
+    wait_status(0, 1'b1);
+    check_reg("empty after reset", StatusAddr, 32'(1));
+    write_reg(CtrlAddr, 32'(1));
+    repeat (4) @(posedge clk);
+    @(posedge hclk);
+    send_burst(tag, len);
+    send_burst(tag + 1, 61);
+    wait_line();
+    read_burst(tag, len);
+    read_burst(tag + 1, 61);
+    peer_frame(tag + 2, PadToBytes + len);
+    @(posedge hclk);
+    wait_status(1, 1'b1);
+    read_burst(tag + 2, PadToBytes + len);
+    check_reg("no more frames", StatusAddr, 32'(1));
+    reset_rounds++;
+  endtask  // Automatic
+
+  // Received frame stays unread
+  task automatic fill_before_reset(input int tag, input logic sending);
+    div = 1;
+    write_reg(CtrlAddr, 32'(1));
+    wait_status(0, 1'b1);
+    send_burst(tag, 80);
+    wait_line();
+    write_reg(TxDataAddr, 32'(0));
+    check_reg("flag before reset", FlagsAddr, 32'(1));
+    if (sending) begin
+      send_burst(tag + 1, 200);
+      send_burst(tag + 2, 200);
+      write_burst(tag + 3, 200, 10);
+      repeat (100 + int'(9'($urandom))) @(posedge clk);
+      check("sending before reset", 32'(phy_tx_en), 32'(1));
+      @(posedge hclk);
+    end
+    check_reg("frame before reset", StatusAddr, 32'(3));
+  endtask  // Automatic
+
+  // Old frames stay gone
+  task automatic check_after_reset(input int tag, input logic sending);
+    wait_status(0, 1'b1);
+    if (sending) begin
+      for (int k = 10; k < 50; k++) write_reg(TxDataAddr, test_word(tag + 3, k));
+      check_reg("rest of old frame", FlagsAddr, 32'(1));
+      clear_flags();
+    end
+    check_quiet(32'(0));
+    check_new_frames(tag + 4);
+  endtask  // Automatic
+
+  // Line clock starts late
+  task automatic test_power_up();
+    check_reg("ctrl after reset", CtrlAddr, 32'(0));
+    check_hold(32'(0));
+    clk_run = 1'b1;
+    repeat (5) @(posedge clk);
+    @(posedge hclk);
+    check_hold(32'(0));
+    check("pins in reset", 32'({phy_tx_en, phy_txd}), 32'(0));
+    @(posedge clk);
+    #1 rst_n = 1'b1;
+    @(posedge hclk);
+    check_after_reset(100, 1'b0);
+  endtask  // Automatic
+
+  // Both resets without clk
+  task automatic test_stopped_clock(input logic missed, input logic sending);
+    fill_before_reset(110, sending);
+    @(negedge clk);
+    clk_run = 1'b0;
+    @(posedge hclk);
+    #1 rst_n = 1'b0;
+    hrst_n = 1'b0;
+    repeat (4) @(posedge hclk);
+    #1 hrst_n = 1'b1;
+    if (missed) rst_n = 1'b1;
+    check_hold(32'(0));
+    clk_run = 1'b1;
+    if (!missed) begin
+      repeat (3) @(posedge clk);
+      @(posedge hclk);
+      check_hold(32'(0));
+      @(posedge clk);
+      #1 rst_n = 1'b1;
+    end
+    @(posedge hclk);
+    check_after_reset(110, sending);
+  endtask  // Automatic
+
+  task automatic do_line_reset();
+    @(posedge clk);
+    #1 rst_n = 1'b0;
+    repeat (4) @(posedge clk);
+    @(posedge hclk);
+    check_hold(32'(1));
+    check("pins in reset", 32'({phy_tx_en, phy_txd}), 32'(0));
+    @(posedge clk);
+    #1 rst_n = 1'b1;
+    @(posedge hclk);
+    check_reg("ctrl kept", CtrlAddr, 32'(1));
+  endtask  // Automatic
+
+  task automatic do_host_reset();
+    @(posedge hclk);
+    #1 hrst_n = 1'b0;
+    repeat (6) @(posedge hclk);
+    check_reg("status in reset", StatusAddr, 32'(0));
+    check("pins in reset", 32'({phy_tx_en, phy_txd}), 32'(0));
+    #1 hrst_n = 1'b1;
+    @(posedge hclk);
+    check_reg("ctrl after reset", CtrlAddr, 32'(0));
+  endtask  // Automatic
+
+  // Other side stays up
+  task automatic test_one_side(input logic host, input logic sending, input logic receiving);
+    fill_before_reset(120, sending);
+    fork
+      if (receiving) peer_frame(130, 400);
+      begin
+        if (receiving) begin
+          repeat (200 + int'(9'($urandom))) @(posedge clk);
+          check("receiving before reset", 32'(peer_crs_dv), 32'(1));
+        end
+        if (host) do_host_reset();
+        else do_line_reset();
+      end
+    join
+    @(posedge hclk);
+    check_after_reset(120, sending);
+  endtask  // Automatic
+
+  // Runs through stopped clocks
+  initial if (COLD_START) forever #3 step_clk = ~step_clk;
+
+  task automatic pulse_line();
+    repeat (int'(5'($urandom))) @(posedge step_clk);
+    #1 rst_n = 1'b0;
+    if (2'($urandom) == 2'd0) clk_run = 1'b0;
+    repeat (1 + int'(5'($urandom))) @(posedge step_clk);
+    #1 rst_n = 1'b1;
+  endtask  // Automatic
+
+  task automatic pulse_host();
+    repeat (int'(5'($urandom))) @(posedge step_clk);
+    #1 hrst_n = 1'b0;
+    if (2'($urandom) == 2'd0) hclk_run = 1'b0;
+    repeat (1 + int'(5'($urandom))) @(posedge step_clk);
+    #1 hrst_n = 1'b1;
+  endtask  // Automatic
+
+  // Any order and spacing
+  task automatic test_random_resets();
+    logic [1:0] sides;
+    for (int i = 0; i < NumRandomResets; i++) begin
+      send_burst(200 + 8 * i, 100);
+      if (i[0]) wait_status(1, 1'b1);
+      send_burst(201 + 8 * i, 100);
+      write_burst(202 + 8 * i, 100, int'(4'($urandom)));
+      repeat (int'(9'($urandom))) @(posedge clk);
+      repeat (1 + int'(2'($urandom))) begin
+        sides = 2'($urandom_range(1, 3));
+        fork
+          if (sides[0]) pulse_line();
+          if (sides[1]) pulse_host();
+        join
+      end
+      repeat (int'(5'($urandom))) @(posedge step_clk);
+      clk_run = 1'b1;
+      repeat (int'(5'($urandom))) @(posedge step_clk);
+      hclk_run = 1'b1;
+      @(posedge clk);
+      @(posedge hclk);
+      clear_flags();
+      check_new_frames(203 + 8 * i);
+    end
+    check_quiet(32'(0));
+  endtask  // Automatic
+
   initial begin
     $readmemh("tb/eth_mac_words.hex", word_mem);
     $readmemh("tb/eth_mac_frames.hex", frame_mem);
@@ -632,21 +915,23 @@ module eth_mac_bench #(
     for (int f = 1; f < NUM_FRAMES; f++) begin
       word_offset[f] = word_offset[f-1] + int'(frame_mem[f-1][15:0]);
     end
-    do_reset();
-    write_ctrl();
+    if (!COLD_START) begin
+      do_reset();
+      write_ctrl();
 
-    for (int f = 0; f < NUM_FRAMES; f++) send_frame(f);
+      for (int f = 0; f < NUM_FRAMES; f++) send_frame(f);
 
-    wait (pin_frame == NUM_FRAMES);
-    wait (mon_out == NUM_OUT);
-    repeat (SettleClks) @(posedge clk);
-    check("outputs", 32'(mon_out), 32'(NUM_OUT));
-    check_idle();
+      wait (pin_frame == NUM_FRAMES);
+      wait (mon_out == NUM_OUT);
+      repeat (SettleClks) @(posedge clk);
+      check("outputs", 32'(mon_out), 32'(NUM_OUT));
+      check_idle();
+    end
 
     auto_read = 1'b0;
     directed_checks = -checks;
     repeat (ReaderClks) @(posedge hclk);
-    if (!LOOPBACK) begin
+    if (!LOOPBACK && !COLD_START) begin
       test_decode();
       test_send_errors();
       test_overflow();
@@ -661,6 +946,18 @@ module eth_mac_bench #(
       check_reg("late write", CtrlAddr, 32'(2));
     end
     directed_checks += checks;
+
+    reset_checks = -checks;
+    if (COLD_START) begin
+      do_cold_reset();
+      test_power_up();
+      for (int i = 0; i < 4; i++) test_stopped_clock(i[0], i[1]);
+      for (int i = 0; i < 8; i++) test_one_side(i[0], i[1], i[2]);
+      test_random_resets();
+      clk_run  = 1'b0;
+      hclk_run = 1'b0;
+    end
+    reset_checks += checks;
     done = 1'b1;
   end
 
