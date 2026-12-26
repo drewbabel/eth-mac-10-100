@@ -250,6 +250,39 @@ module frame_fifo #(
   assign o_mid = gray2bin(frames_mid) - rd_frame_cnt_now;
   assign o_wrf = wr_frame_cnt - rd_frame_cnt_now;
 
+`ifdef FRAME_FIFO_RESET
+  logic f_wr_rst;
+  logic f_rd_rst;
+
+  initial assume (!f_wr_rst && !f_rd_rst);
+
+  always_ff @(posedge wr_clk) f_wr_rst <= !wr_rst_n;
+  always_ff @(posedge rd_clk) f_rd_rst <= !rd_rst_n;
+
+  // Start state after reset
+  always_comb begin
+    if (f_wr_rst) begin
+      assert (wr_ptr == LenStep);
+      assert (frame_start == LenStep);
+      assert (!ignore_frame);
+      assert (!write_frame_len);
+      assert (frame_len_addr == '0);
+      assert (frame_len_cnt == '0);
+      assert (wr_frame_cnt == '0);
+      assert (wr_frame_cnt_gray == '0);
+      assert (rd_gray_mid == '0);
+      assert (rd_gray_sync == '0);
+    end
+    if (f_rd_rst) begin
+      assert (rd_ptr == '0);
+      assert (rd_gray == '0);
+      assert (rd_frame_cnt == '0);
+      assert (!read_out);
+      assert (frames_mid == '0);
+      assert (wr_frame_cnt_sync == '0);
+    end
+  end
+`else
   // Flops start at reset
   initial begin
     assume (wr_ptr == LenStep);
@@ -362,6 +395,7 @@ module frame_fifo #(
       cover (f_len_vld && f_len_val != '0 && do_read && rd_ptr == f_len_ptr);
     end
   end
+`endif
 `endif
 
 endmodule

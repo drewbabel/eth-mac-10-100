@@ -3,6 +3,8 @@ prove
 cover
 prove_len: prove len
 cover_len: cover len
+prove_reset: prove reset
+prove_reset_len: prove reset len
 
 [options]
 prove: mode prove
@@ -16,6 +18,7 @@ prove: abc pdr
 cover: smtbmc yices
 
 [script]
+reset: read -define FRAME_FIFO_RESET
 read -formal synchronizer.sv
 read -formal fifomem.sv
 read -formal frame_fifo.sv
