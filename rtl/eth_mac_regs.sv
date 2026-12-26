@@ -70,7 +70,7 @@ module eth_mac_regs #(
     end
   end
 
-  assign write_tx_len  = wen && (addr == TxLenAddr) && (&strobe[1:0]);
+  assign write_tx_len  = wen && (addr == TxLenAddr) && (&strobe);
   assign write_tx_data = wen && (addr == TxDataAddr) && (&strobe);
   assign read_rx_data  = ren && (addr == RxDataAddr) && rx_avail;
 
