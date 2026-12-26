@@ -92,7 +92,7 @@ module frame_fifo #(
   assign full = (wr_fill_cnt >= ($bits(wr_fill_cnt))'(DEPTH - LEN_ENTRIES));
 
   // +1 for length
-  assign tx_fits = (($bits(wr_ptr))'(DEPTH) - wr_fill_cnt >= ($bits(wr_ptr))'(MaxDataWords + 1));
+  assign tx_fits = (DEPTH - 32'(wr_fill_cnt) >= MaxDataWords + 1);
 
   always_comb begin
     mem_wr_en = write_word || write_frame_len;
