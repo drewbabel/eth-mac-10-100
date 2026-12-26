@@ -231,10 +231,9 @@ module eth_mac_regs_tb ();
   task automatic test_tx_outputs();
     for (int a = 0; a <= int'(PastAddr); a += 4) begin
       for (int s = 0; s < 16; s++) begin
-        logic low_half = (2'(s) == 2'b11);
         logic whole = (s == 15);
         bus_write(32'(a), $urandom, 4'(s));
-        check("write_tx_len", 32'(write_tx_len), 32'(32'(a) == TxLenAddr && low_half));
+        check("write_tx_len", 32'(write_tx_len), 32'(32'(a) == TxLenAddr && whole));
         check("write_tx_data", 32'(write_tx_data), 32'(32'(a) == TxDataAddr && whole));
         drive_bus(1'b0, 1'b1, 32'(a), $urandom, 4'(s));
         @(posedge hclk);
