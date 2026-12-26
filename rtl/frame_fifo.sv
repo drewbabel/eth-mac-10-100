@@ -38,6 +38,11 @@ module frame_fifo #(
     $error("LEN_ENTRIES is 0 or 1 and a length entry needs WIDTH as wide as wr_len");
   end
 
+  // Gray code pointers
+  if (DEPTH < 2 || (DEPTH & (DEPTH - 1)) != 0) begin : g_depth_check
+    $error("DEPTH has to be a power of two, at least 2");
+  end
+
   logic [             AW:0] wr_ptr;
   logic [             AW:0] wr_ptr_next;
   logic [             AW:0] wr_fill_cnt;
