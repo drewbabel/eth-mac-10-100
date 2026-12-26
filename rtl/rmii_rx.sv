@@ -19,11 +19,14 @@ module rmii_rx #(
     output logic [31:0] f_crc_out,
     output logic f_has_tag,
 `endif
+
     input wire clk,
     input wire rst_n,
     input wire tick,
+
     input wire phy_crs_dv,
     input wire [1:0] phy_rxd,
+
     output logic [7:0] rx_data,
     output logic rx_valid,
     output logic rx_last,

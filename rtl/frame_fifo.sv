@@ -7,19 +7,21 @@ module frame_fifo #(
     localparam int AW = $clog2(DEPTH)
 ) (
     // Write
-    input  logic             wr_clk,
-    input  logic             wr_rst_n,
-    input  logic             wr_en,
-    input  logic [WIDTH-1:0] wr_data,
-    input  logic             wr_last,
-    input  logic             wr_bad,
-    input  logic [     10:0] wr_len,
+    input wire wr_clk,
+    input wire wr_rst_n,
+
+    input  wire              wr_en,
+    input  wire  [WIDTH-1:0] wr_data,
+    input  wire              wr_last,
+    input  wire              wr_bad,
+    input  wire  [     10:0] wr_len,
     output logic             full,
 
     // Read
-    input  logic             rd_clk,
-    input  logic             rd_rst_n,
-    input  logic             rd_en,
+    input wire rd_clk,
+    input wire rd_rst_n,
+
+    input  wire              rd_en,
     output logic [WIDTH-1:0] rd_data,
     output logic             rd_last,
     output logic             empty

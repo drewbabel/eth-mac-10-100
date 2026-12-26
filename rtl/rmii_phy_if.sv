@@ -16,6 +16,7 @@ module rmii_phy_if #(
 ) (
     input wire clk,
     input wire rst_n,
+
     input wire speed_100,
     input wire loopback,
 

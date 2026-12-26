@@ -21,8 +21,10 @@ module eth_mac_regs #(
     input wire tx_fits,
     input wire rx_avail,
     input wire [31:0] rx_data,
+
     input wire set_tx_err,
     input wire set_tx_ovf,
+
     output logic write_tx_len,
     output logic write_tx_data,
     output logic read_rx_data
