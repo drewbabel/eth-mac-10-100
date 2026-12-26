@@ -31,6 +31,7 @@ module bytes_to_word_tb ();
   int taken = 0;
   int mon_out = 0;
   int stall_left = 0;
+  logic block_ready = 1'b0;
   logic waiting = 1'b0;
   logic [44:0] held_out;
   logic [51:0] exp_word;
@@ -100,6 +101,27 @@ module bytes_to_word_tb ();
     byte_bad  = 1'b0;
   endtask  // Automatic
 
+  task automatic test_ready_when_empty();
+    #1 block_ready = 1'b1;
+    #1 check("no word waiting", 32'(word_valid), 32'(0));
+    check("ready when empty", 32'(byte_ready), 32'(1));
+    @(posedge clk);
+    #1 block_ready = 1'b0;
+  endtask  // Automatic
+
+  task automatic test_reset_drops_word();
+    #1 block_ready = 1'b1;
+    byte_valid = 1'b1;
+    byte_last  = 1'b1;
+    @(posedge clk);
+    #1 byte_valid = 1'b0;
+    check("word waiting", 32'(word_valid), 32'(1));
+    @(posedge clk);
+    #1 do_reset();
+    check("word dropped by reset", 32'(word_valid), 32'(0));
+    block_ready = 1'b0;
+  endtask  // Automatic
+
   initial begin
     $dumpfile("tb.vcd");
     $dumpvars(0, bytes_to_word_tb);
@@ -115,6 +137,8 @@ module bytes_to_word_tb ();
     check("words out", 32'(mon_out), 32'(NumWords));
     check("bytes taken", 32'(taken), 32'(NumBytes));
     check("idle at end", 32'(word_valid), 32'(0));
+    test_ready_when_empty();
+    test_reset_drops_word();
     do_verdict();
   end
 
@@ -130,7 +154,7 @@ module bytes_to_word_tb ();
     end
   end
 
-  assign word_ready = (stall_left == 0);
+  assign word_ready = (stall_left == 0) && !block_ready;
 
   always @(posedge clk) begin
     if (byte_valid && byte_ready) taken <= taken + 1;
@@ -153,6 +177,8 @@ module bytes_to_word_tb ();
       end
       waiting  <= word_valid && !word_ready;
       held_out <= {word_last, word_bad, frame_len, word_data};
+    end else begin
+      waiting <= 1'b0;
     end
   end
 
