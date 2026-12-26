@@ -5,6 +5,7 @@ module eth_mac #(
 ) (
     input wire clk,
     input wire rst_n,
+
     input wire hclk,
     input wire hrst_n,
 
@@ -17,23 +18,23 @@ module eth_mac #(
     output logic error,
     output logic request_stall,
 
-    input wire tx_valid,
-    output logic tx_ready,
-    input wire [31:0] tx_data,
-    input wire tx_last,
-
-    output logic rx_valid,
-    input wire rx_ready,
-    output logic [31:0] rx_data,
-    output logic rx_last,
-
     output logic phy_tx_en,
     output logic [1:0] phy_txd,
     input wire phy_crs_dv,
     input wire [1:0] phy_rxd
 );
 
+  logic write_tx_len;
+  logic write_tx_data;
+  logic set_tx_err;
+  logic set_tx_ovf;
+
+  logic tx_wr_en;
+  logic [31:0] tx_wr_data;
+  logic tx_wr_last;
+  logic tx_wr_bad;
   logic tx_full;
+  logic tx_fits;
   logic tx_empty;
   logic tx_rd_en;
   logic [31:0] tx_rd_data;
@@ -57,6 +58,9 @@ module eth_mac #(
 
   logic rx_empty;
   logic rx_rd_en;
+  logic [31:0] rx_rd_data;
+  logic rx_avail;
+  logic read_rx_data;
 
   logic reg_speed_100;
   logic reg_loopback;
@@ -76,14 +80,14 @@ module eth_mac #(
       .request_stall(request_stall),
       .speed_100(reg_speed_100),
       .loopback(reg_loopback),
-      .tx_fits(1'b0),
-      .rx_avail(1'b0),
-      .rx_data('0),
-      .set_tx_err(1'b0),
-      .set_tx_ovf(1'b0),
-      .write_tx_len(),
-      .write_tx_data(),
-      .read_rx_data()
+      .tx_fits(tx_fits),
+      .rx_avail(rx_avail),
+      .rx_data(rx_rd_data),
+      .set_tx_err(set_tx_err),
+      .set_tx_ovf(set_tx_ovf),
+      .write_tx_len(write_tx_len),
+      .write_tx_data(write_tx_data),
+      .read_rx_data(read_rx_data)
   );
 
   synchronizer #(
@@ -96,18 +100,34 @@ module eth_mac #(
   );
 
   // Bus to line
+  mm_to_stream u_mm_to_stream (
+      .hclk(hclk),
+      .hrst_n(hrst_n),
+      .write_tx_len(write_tx_len),
+      .write_tx_data(write_tx_data),
+      .wdata(wdata),
+      .full(tx_full),
+      .wr_en(tx_wr_en),
+      .wr_data(tx_wr_data),
+      .wr_last(tx_wr_last),
+      .set_tx_err(set_tx_err),
+      .wr_bad(tx_wr_bad),
+      .set_tx_ovf(set_tx_ovf)
+  );
+
   frame_fifo #(
-      .WIDTH($bits(tx_data)),
+      .WIDTH($bits(tx_wr_data)),
       .DEPTH(FIFO_DEPTH / 4)
   ) u_tx_fifo (
       .wr_clk(hclk),
       .wr_rst_n(hrst_n),
-      .wr_en(tx_valid && tx_ready),
-      .wr_data(tx_data),
-      .wr_last(tx_last),
-      .wr_bad(1'b0),
+      .wr_en(tx_wr_en),
+      .wr_data(tx_wr_data),
+      .wr_last(tx_wr_last),
+      .wr_bad(tx_wr_bad),
       .wr_len('0),
       .full(tx_full),
+      .tx_fits(tx_fits),
       .rd_clk(clk),
       .rd_rst_n(rst_n),
       .rd_en(tx_rd_en),
@@ -115,8 +135,6 @@ module eth_mac #(
       .rd_last(),
       .empty(tx_empty)
   );
-
-  assign tx_ready = !tx_full;
 
   // Read ahead
   assign tx_rd_en = !tx_empty && (!tx_word_valid || tx_word_ready);
@@ -180,8 +198,9 @@ module eth_mac #(
   );
 
   frame_fifo #(
-      .WIDTH($bits(rx_data)),
-      .DEPTH(FIFO_DEPTH / 4)
+      .WIDTH($bits(rx_rd_data)),
+      .DEPTH(FIFO_DEPTH / 4),
+      .LEN_ENTRIES(1)
   ) u_rx_fifo (
       .wr_clk(clk),
       .wr_rst_n(rst_n),
@@ -191,24 +210,25 @@ module eth_mac #(
       .wr_bad(rx_word_bad),
       .wr_len(rx_frame_len),
       .full(),
+      .tx_fits(),
       .rd_clk(hclk),
       .rd_rst_n(hrst_n),
       .rd_en(rx_rd_en),
-      .rd_data(rx_data),
-      .rd_last(rx_last),
+      .rd_data(rx_rd_data),
+      .rd_last(),
       .empty(rx_empty)
   );
 
   // Read ahead
-  assign rx_rd_en = !rx_empty && (!rx_valid || rx_ready);
+  assign rx_rd_en = !rx_empty && (!rx_avail || read_rx_data);
 
   always_ff @(posedge hclk) begin
     if (!hrst_n) begin
-      rx_valid <= 1'b0;
+      rx_avail <= 1'b0;
     end else if (rx_rd_en) begin
-      rx_valid <= 1'b1;
-    end else if (rx_ready) begin
-      rx_valid <= 1'b0;
+      rx_avail <= 1'b1;
+    end else if (read_rx_data) begin
+      rx_avail <= 1'b0;
     end
   end
 
