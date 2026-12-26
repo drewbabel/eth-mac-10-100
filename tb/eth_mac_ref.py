@@ -7,6 +7,7 @@ sys.dont_write_bytecode = True
 from rmii_phy_if_ref import HEADER_PAIRS, PAD_TO_BYTES, expected, random_data  # noqa: E402
 
 SEED = 1
+CRC_BYTES = 4
 NUM_RANDOM = 8
 TB = "tb/eth_mac_tb.sv"
 
@@ -43,7 +44,7 @@ def main():
     rng = random.Random(SEED)
     frames = make_frames(rng)
 
-    num_words = 0
+    num_words, line_clks = 0, 0
     with (
         open("tb/eth_mac_words.hex", "w") as word_file,
         open("tb/eth_mac_frames.hex", "w") as frame_file,
@@ -54,10 +55,12 @@ def main():
             fields = (div, idle, len(data), flip, len(words))
             frame_file.write("{:02x}{:04x}{:04x}{:04x}{:04x}\n".format(*fields))
             num_words += len(words)
+            line_clks += div * (HEADER_PAIRS + 4 * (max(len(data), PAD_TO_BYTES) + CRC_BYTES))
 
     sizes = (
         ("NumFrames", len(frames)),
         ("NumWords", num_words),
+        ("NumLineClks", line_clks),
     )
     for prefix, suffix, flips in (("", "", False), ("Wire", "_wire", True)):
         outs = []
