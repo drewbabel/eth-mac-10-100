@@ -3,8 +3,9 @@
 #   make wave MOD=<module>        		same, then open the waveform in surfer (opens even on FAIL)
 #   make view MOD=<module>         		open testbench waveform in surfer (error if .vcd missing)
 #   make formal MOD=<module>  		    run every SymbiYosys task in formal/$(MOD).sby (FAIL exits nonzero)
+#   make formal wave MOD=<module>  		run the proof, then open the waveform if it fails
+#   make formal view MOD=<module>  		open the last proof waveform
 #   make trace MOD=<module>    		    print a formal counterexample as text
-#   make view-formal MOD=<module> 	    open a formal waveform in surfer
 #   make clean                  		delete build artifacts (build/, *.vcd)
 
 RTL := $(wildcard rtl/*.sv)
@@ -13,6 +14,7 @@ SIM := build/sim
 WAVE_STATE := tb/$(MOD).ron
 REF := $(wildcard tb/$(MOD)_ref.py)
 FORMAL := formal/$(MOD).sby
+OPEN_FORMAL := $(and $(filter formal,$(MAKECMDGOALS)),$(filter wave view,$(MAKECMDGOALS)))
 
 run:
 	@test -n "$(MOD)" || { echo "usage: make MOD=<module>"; exit 1; }
@@ -21,6 +23,56 @@ run:
 	iverilog -g2012 -s $(MOD)_tb -o $(SIM) $(RTL) $(TB)
 	vvp $(SIM) $(if $(MAX_ERRORS),+max_errors=$(MAX_ERRORS))
 
+ifneq ($(OPEN_FORMAL),)
+formal:
+	@:
+
+pick_trace = awk '/summary: engine_/ {cut = /did not return/} \
+	  /summary: .*trace.*: / && !cut {rank = /induction/ ? 1 : 0; if (!n++ || rank < best) {best = rank; vcd = $$NF}} \
+	  END {print vcd}' $$dir/logfile.txt
+
+# Replay at abc depth
+replay_sby = n=$$(sed -n 's/.*asserted in frame \([0-9]*\).*/\1/p' $$dir/logfile.txt | sort -n | head -1); \
+	  awk -v n=$$(($${n:-37} + 3)) '/depth [0-9]+$$/ {next} \
+	  {sub(/abc .*/, "smtbmc bitwuzla"); sub(/mode prove/, "mode bmc"); print} \
+	  /^\[options\]/ {print "depth " n}' $(FORMAL)
+
+use_replay = if grep -qs FAIL $$dir/replay/status; then dir=$$dir/replay; fi
+
+open_vcd = echo "surfer $$vcd"; surfer $$vcd &
+
+show_fail = awk -v vcd="$$vcd" '/Unreached cover statement at/ {sub(/.*Unreached/, "unreached"); print} \
+	  /summary: .*trace.*: / {other = vcd != "" && $$NF != vcd} \
+	  /summary:   failed assertion/ && !other {sub(/.*summary: +/, ""); print}' $$dir/logfile.txt | sort -u
+
+wave:
+	@test -n "$(MOD)" || { echo "usage: make formal wave MOD=<module>"; exit 1; }
+	@tasks=$$(sby --dumptasks $(FORMAL)); \
+	for t in $${tasks:-all}; do \
+	  if [ $$t = all ]; then dir=formal/$(MOD); arg=; else dir=formal/$(MOD)_$$t; arg=$$t; fi; \
+	  echo "== $(MOD): $$t =="; \
+	  if ! sby -f $(FORMAL) $$arg; then \
+	    if grep -q '(abc .*) returned FAIL' $$dir/logfile.txt && ! $(pick_trace) | grep -q 'trace\.vcd'; then \
+	      echo; echo "abc left no waveform, replaying the failure with smtbmc"; \
+	      $(replay_sby) | sby -f -d $$dir/replay $${arg:+-T $$arg}; \
+	    fi; \
+	    $(use_replay); \
+	    vcd=$$($(pick_trace)); \
+	    echo; echo "FAILED: $(MOD) $$t"; \
+	    $(show_fail); \
+	    test -f "$$vcd" || { echo "No waveform for this failure"; exit 1; }; \
+	    $(open_vcd) \
+	    exit 1; \
+	  fi; \
+	done; echo "PASS: $(MOD), no failure to open"
+
+view:
+	@dir=$$($(pick_run)); test -n "$$dir" || exit 1; \
+	$(use_replay); \
+	vcd=$$($(pick_trace)); \
+	test -f "$$vcd" || { echo "Error: no .vcd found in $$dir/"; exit 1; }; \
+	$(open_vcd)
+else
 wave:
 	@test -n "$(MOD)" || { echo "usage: make wave MOD=<module>"; exit 1; }
 	@mkdir -p build
@@ -32,14 +84,17 @@ wave:
 view:
 	@test -n "$(MOD)" || { echo "usage: make view MOD=<module>"; exit 1; }
 	@test -f "tb/$(MOD).ron" || { echo "Error: tb/$(MOD).ron not found"; exit 1; }
-	@test -f "$$(ls tb/*.vcd 2>/dev/null | head -1)" || { echo "Error: no .vcd found in tb/"; exit 1; }
-	surfer $$(ls tb/*.vcd 2>/dev/null | head -1) -s tb/$(MOD).ron &
+	@test -f tb.vcd || { echo "Error: no tb.vcd, run make wave MOD=$(MOD) first"; exit 1; }
+	surfer tb.vcd -s $(WAVE_STATE) &
+endif
 
+ifeq ($(OPEN_FORMAL),)
 formal:
 	@test -n "$(MOD)" || { echo "usage: make formal MOD=<module>"; exit 1; }
 	@tasks=$$(sby --dumptasks $(FORMAL)); \
 	if [ -z "$$tasks" ]; then sby -f $(FORMAL); \
 	else for t in $$tasks; do echo "== $(MOD): $$t =="; sby -f $(FORMAL) $$t || exit 1; done; fi
+endif
 
 # Run directory picker
 define pick_run
@@ -64,16 +119,8 @@ trace:
 	test -n "$$yw" || { echo "Error: no trace.yw in $$dir/, that run has no counterexample"; exit 1; }; \
 	yosys-witness display $$yw | cat
 
-view-formal:
-	@dir=$$($(pick_run)); test -n "$$dir" || exit 1; \
-	vcd=$$(find $$dir -name '*.vcd' 2>/dev/null | head -1); \
-	test -n "$$vcd" || { echo "Error: no .vcd found in $$dir/"; exit 1; }; \
-	echo "surfer $$vcd"; \
-	surfer $$vcd $$(test -f $$dir.ron && echo "-s $$dir.ron") &
-
-
 clean:
 	rm -rf build *.vcd sim_build results.xml
 
 .DEFAULT_GOAL := run
-.PHONY: run wave view formal trace view-formal clean
+.PHONY: run wave view formal trace clean
