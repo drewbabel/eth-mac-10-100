@@ -1,0 +1,20 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 10
+
+[engines]
+prove: smtbmc z3
+prove: abc pdr
+cover: smtbmc yices
+
+[script]
+read -formal mm_to_stream.sv
+prep -top mm_to_stream
+
+[files]
+rtl/mm_to_stream.sv

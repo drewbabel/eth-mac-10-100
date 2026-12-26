@@ -5,6 +5,7 @@ module eth_mac #(
 ) (
     input wire clk,
     input wire rst_n,
+
     input wire hclk,
     input wire hrst_n,
 
@@ -17,37 +18,49 @@ module eth_mac #(
     output logic error,
     output logic request_stall,
 
-    input wire tx_valid,
-    output logic tx_ready,
-    input wire [7:0] tx_data,
-    input wire tx_last,
-
-    output logic rx_valid,
-    input wire rx_ready,
-    output logic [7:0] rx_data,
-    output logic rx_last,
-
     output logic phy_tx_en,
     output logic [1:0] phy_txd,
     input wire phy_crs_dv,
     input wire [1:0] phy_rxd
 );
 
+  logic write_tx_len;
+  logic write_tx_data;
+  logic set_tx_err;
+  logic set_tx_ovf;
+
+  logic tx_wr_en;
+  logic [31:0] tx_wr_data;
+  logic tx_wr_last;
+  logic tx_wr_bad;
   logic tx_full;
+  logic tx_fits;
   logic tx_empty;
   logic tx_rd_en;
-  logic [7:0] tx_rd_data;
-  logic tx_rd_last;
+  logic [31:0] tx_rd_data;
+  logic tx_word_valid;
+  logic tx_word_ready;
 
   logic line_tx_valid;
   logic line_tx_ready;
+  logic [7:0] line_tx_data;
+  logic line_tx_last;
   logic [7:0] line_rx_data;
   logic line_rx_valid;
   logic line_rx_last;
   logic line_rx_bad;
 
+  logic rx_word_valid;
+  logic [31:0] rx_word_data;
+  logic rx_word_last;
+  logic rx_word_bad;
+  logic [10:0] rx_frame_len;
+
   logic rx_empty;
   logic rx_rd_en;
+  logic [31:0] rx_rd_data;
+  logic rx_avail;
+  logic read_rx_data;
 
   logic reg_speed_100;
   logic reg_loopback;
@@ -66,7 +79,15 @@ module eth_mac #(
       .error(error),
       .request_stall(request_stall),
       .speed_100(reg_speed_100),
-      .loopback(reg_loopback)
+      .loopback(reg_loopback),
+      .tx_fits(tx_fits),
+      .rx_avail(rx_avail),
+      .rx_data(rx_rd_data),
+      .set_tx_err(set_tx_err),
+      .set_tx_ovf(set_tx_ovf),
+      .write_tx_len(write_tx_len),
+      .write_tx_data(write_tx_data),
+      .read_rx_data(read_rx_data)
   );
 
   synchronizer #(
@@ -79,49 +100,76 @@ module eth_mac #(
   );
 
   // Bus to line
+  mm_to_stream u_mm_to_stream (
+      .hclk(hclk),
+      .hrst_n(hrst_n),
+      .write_tx_len(write_tx_len),
+      .write_tx_data(write_tx_data),
+      .wdata(wdata),
+      .full(tx_full),
+      .wr_en(tx_wr_en),
+      .wr_data(tx_wr_data),
+      .wr_last(tx_wr_last),
+      .set_tx_err(set_tx_err),
+      .wr_bad(tx_wr_bad),
+      .set_tx_ovf(set_tx_ovf)
+  );
+
   frame_fifo #(
-      .WIDTH($bits(tx_data)),
-      .DEPTH(FIFO_DEPTH)
+      .WIDTH($bits(tx_wr_data)),
+      .DEPTH(FIFO_DEPTH / 4)
   ) u_tx_fifo (
       .wr_clk(hclk),
       .wr_rst_n(hrst_n),
-      .wr_en(tx_valid && tx_ready),
-      .wr_data(tx_data),
-      .wr_last(tx_last),
-      .wr_bad(1'b0),
+      .wr_en(tx_wr_en),
+      .wr_data(tx_wr_data),
+      .wr_last(tx_wr_last),
+      .wr_bad(tx_wr_bad),
+      .wr_len('0),
       .full(tx_full),
+      .tx_fits(tx_fits),
       .rd_clk(clk),
       .rd_rst_n(rst_n),
       .rd_en(tx_rd_en),
       .rd_data(tx_rd_data),
-      .rd_last(tx_rd_last),
+      .rd_last(),
       .empty(tx_empty)
   );
 
-  assign tx_ready = !tx_full;
-
   // Read ahead
-  assign tx_rd_en = !tx_empty && (!line_tx_valid || line_tx_ready);
+  assign tx_rd_en = !tx_empty && (!tx_word_valid || tx_word_ready);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      line_tx_valid <= 1'b0;
+      tx_word_valid <= 1'b0;
     end else if (tx_rd_en) begin
-      line_tx_valid <= 1'b1;
-    end else if (line_tx_ready) begin
-      line_tx_valid <= 1'b0;
+      tx_word_valid <= 1'b1;
+    end else if (tx_word_ready) begin
+      tx_word_valid <= 1'b0;
     end
   end
 
-  rmii_line u_line (
+  word_to_bytes u_splitter (
+      .clk(clk),
+      .rst_n(rst_n),
+      .word_valid(tx_word_valid),
+      .word_ready(tx_word_ready),
+      .word_data(tx_rd_data),
+      .byte_valid(line_tx_valid),
+      .byte_ready(line_tx_ready),
+      .byte_data(line_tx_data),
+      .byte_last(line_tx_last)
+  );
+
+  rmii_phy_if u_line (
       .clk(clk),
       .rst_n(rst_n),
       .speed_100(speed_100),
       .loopback(loopback),
       .tx_valid(line_tx_valid),
       .tx_ready(line_tx_ready),
-      .tx_data(tx_rd_data),
-      .tx_last(tx_rd_last),
+      .tx_data(line_tx_data),
+      .tx_last(line_tx_last),
       .rx_data(line_rx_data),
       .rx_valid(line_rx_valid),
       .rx_last(line_rx_last),
@@ -133,35 +181,54 @@ module eth_mac #(
   );
 
   // Line to bus
+  bytes_to_word u_packer (
+      .clk(clk),
+      .rst_n(rst_n),
+      .byte_valid(line_rx_valid),
+      .byte_ready(),
+      .byte_data(line_rx_data),
+      .byte_last(line_rx_last),
+      .byte_bad(line_rx_bad),
+      .word_valid(rx_word_valid),
+      .word_ready(1'b1),
+      .word_data(rx_word_data),
+      .word_last(rx_word_last),
+      .word_bad(rx_word_bad),
+      .frame_len(rx_frame_len)
+  );
+
   frame_fifo #(
-      .WIDTH($bits(rx_data)),
-      .DEPTH(FIFO_DEPTH)
+      .WIDTH($bits(rx_rd_data)),
+      .DEPTH(FIFO_DEPTH / 4),
+      .LEN_ENTRIES(1)
   ) u_rx_fifo (
       .wr_clk(clk),
       .wr_rst_n(rst_n),
-      .wr_en(line_rx_valid),
-      .wr_data(line_rx_data),
-      .wr_last(line_rx_last),
-      .wr_bad(line_rx_bad),
+      .wr_en(rx_word_valid),
+      .wr_data(rx_word_data),
+      .wr_last(rx_word_last),
+      .wr_bad(rx_word_bad),
+      .wr_len(rx_frame_len),
       .full(),
+      .tx_fits(),
       .rd_clk(hclk),
       .rd_rst_n(hrst_n),
       .rd_en(rx_rd_en),
-      .rd_data(rx_data),
-      .rd_last(rx_last),
+      .rd_data(rx_rd_data),
+      .rd_last(),
       .empty(rx_empty)
   );
 
   // Read ahead
-  assign rx_rd_en = !rx_empty && (!rx_valid || rx_ready);
+  assign rx_rd_en = !rx_empty && (!rx_avail || read_rx_data);
 
   always_ff @(posedge hclk) begin
     if (!hrst_n) begin
-      rx_valid <= 1'b0;
+      rx_avail <= 1'b0;
     end else if (rx_rd_en) begin
-      rx_valid <= 1'b1;
-    end else if (rx_ready) begin
-      rx_valid <= 1'b0;
+      rx_avail <= 1'b1;
+    end else if (read_rx_data) begin
+      rx_avail <= 1'b0;
     end
   end
 

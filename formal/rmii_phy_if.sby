@@ -24,8 +24,8 @@ prove_small_10: smtbmc yices
 [script]
 prove_small_10: read -define LINE_SPEED_10
 cover_small_10: read -define LINE_SPEED_10
-cover_small: read -define RMII_LINE_COVER
-cover_small_10: read -define RMII_LINE_COVER
+cover_small: read -define RMII_PHY_IF_COVER
+cover_small_10: read -define RMII_PHY_IF_COVER
 read -sv crc.sv
 cover_small: read -sv synchronizer.sv
 cover_small_10: read -sv synchronizer.sv
@@ -43,9 +43,9 @@ prove_small_100: read -formal rmii_tx.sv
 prove_small_10: read -formal rmii_tx.sv
 prove_small_100: read -formal rmii_rx.sv
 prove_small_10: read -formal rmii_rx.sv
-read -formal rmii_line.sv
-chparam -set PREAMBLE_BYTES 2 -set PAD_TO_BYTES 3 -set GAP_BYTES 2 -set MIN_FRAME_BYTES 7 -set MAX_FRAME_BYTES 8 -set MAX_TAGGED_FRAME_BYTES 9 rmii_line
-prep -top rmii_line
+read -formal rmii_phy_if.sv
+chparam -set PREAMBLE_BYTES 2 -set PAD_TO_BYTES 3 -set GAP_BYTES 2 -set MIN_FRAME_BYTES 7 -set MAX_FRAME_BYTES 8 -set MAX_TAGGED_FRAME_BYTES 9 rmii_phy_if
+prep -top rmii_phy_if
 
 [files]
 rtl/crc.sv
@@ -53,4 +53,4 @@ rtl/synchronizer.sv
 rtl/tick_gen.sv
 rtl/rmii_tx.sv
 rtl/rmii_rx.sv
-rtl/rmii_line.sv
+rtl/rmii_phy_if.sv

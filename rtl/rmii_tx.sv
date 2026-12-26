@@ -18,13 +18,16 @@ module rmii_tx #(
     output logic f_no_frame,
     output logic [15:0] f_state_ticks,
 `endif
+
     input wire clk,
     input wire rst_n,
     input wire tick,
+
     input wire tx_valid,
     output logic tx_ready,
     input wire [7:0] tx_data,
     input wire tx_last,
+
     output logic phy_tx_en,
     output logic [1:0] phy_txd
 );

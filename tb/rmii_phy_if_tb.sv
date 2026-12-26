@@ -1,6 +1,6 @@
 `default_nettype none
 
-module rmii_line_tb ();
+module rmii_phy_if_tb ();
 
   localparam int NumFrames = 46;
   localparam int NumBytes = 17508;
@@ -12,20 +12,20 @@ module rmii_line_tb ();
   int errors;
   int max_errors;
 
-  rmii_line_bench #(
+  rmii_phy_if_bench #(
       .LOOPBACK  (1'b1),
       .NUM_FRAMES(NumFrames),
       .NUM_BYTES (NumBytes),
       .NUM_OUT   (NumOut),
-      .EXPECT_FILE("tb/rmii_line_expect.hex")
+      .EXPECT_FILE("tb/rmii_phy_if_expect.hex")
   ) loop_bench ();
 
-  rmii_line_bench #(
+  rmii_phy_if_bench #(
       .LOOPBACK  (1'b0),
       .NUM_FRAMES(NumFrames),
       .NUM_BYTES (NumBytes),
       .NUM_OUT   (WireNumOut),
-      .EXPECT_FILE("tb/rmii_line_expect_wire.hex")
+      .EXPECT_FILE("tb/rmii_phy_if_expect_wire.hex")
   ) wire_bench ();
 
   task automatic do_verdict();
@@ -43,7 +43,7 @@ module rmii_line_tb ();
 
   initial begin
     $dumpfile("tb.vcd");
-    $dumpvars(0, rmii_line_tb);
+    $dumpvars(0, rmii_phy_if_tb);
     wait (loop_bench.done && wire_bench.done);
     do_verdict();
   end
@@ -63,12 +63,12 @@ module rmii_line_tb ();
 
 endmodule
 
-module rmii_line_bench #(
+module rmii_phy_if_bench #(
     parameter logic LOOPBACK = 1'b1,
     parameter int NUM_FRAMES = 1,
     parameter int NUM_BYTES = 1,
     parameter int NUM_OUT = 1,
-    parameter string EXPECT_FILE = "tb/rmii_line_expect.hex"
+    parameter string EXPECT_FILE = "tb/rmii_phy_if_expect.hex"
 ) ();
 
   int checks = 0;
@@ -111,7 +111,7 @@ module rmii_line_bench #(
 
   always #5 clk = ~clk;
 
-  rmii_line dut (
+  rmii_phy_if dut (
       .clk(clk),
       .rst_n(rst_n),
       .speed_100(speed_100),
@@ -180,8 +180,8 @@ module rmii_line_bench #(
   endtask  // Automatic
 
   initial begin
-    $readmemh("tb/rmii_line_data.hex", data_mem);
-    $readmemh("tb/rmii_line_frames.hex", frame_mem);
+    $readmemh("tb/rmii_phy_if_data.hex", data_mem);
+    $readmemh("tb/rmii_phy_if_frames.hex", frame_mem);
     $readmemh(EXPECT_FILE, expect_mem);
     byte_offset[0] = 0;
     for (int f = 1; f < NUM_FRAMES; f++) begin

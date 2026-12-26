@@ -8,16 +8,18 @@ module fifomem #(
     output logic [DEPTH-1:0][WIDTH-1:0] mem_q,
 `endif
 
-    input logic                     wr_clk,
-    input logic                     wr_en,
-    input logic                     full,
-    input logic [$clog2(DEPTH)-1:0] wr_addr,
-    input logic [        WIDTH-1:0] wr_data,
+    input wire wr_clk,
+    input wire wr_en,
 
-    input  logic                     rd_clk,
-    input  logic                     rd_en,
-    input  logic                     empty,
-    input  logic [$clog2(DEPTH)-1:0] rd_addr,
+    input wire                     full,
+    input wire [$clog2(DEPTH)-1:0] wr_addr,
+    input wire [        WIDTH-1:0] wr_data,
+
+    input wire rd_clk,
+    input wire rd_en,
+
+    input  wire                      empty,
+    input  wire  [$clog2(DEPTH)-1:0] rd_addr,
     output logic [        WIDTH-1:0] rd_data
 );
 

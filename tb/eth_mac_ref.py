@@ -4,7 +4,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
-from rmii_line_ref import HEADER_PAIRS, PAD_TO_BYTES, expected, random_data  # noqa: E402
+from rmii_phy_if_ref import HEADER_PAIRS, PAD_TO_BYTES, expected, random_data  # noqa: E402
 
 SEED = 1
 NUM_RANDOM = 8
@@ -32,32 +32,46 @@ def make_frames(rng):
     return frames
 
 
+def send_words(rng, data):
+    padded = data + bytes(rng.randrange(256) for _ in range(-len(data) % 4))
+    return [len(data)] + [int.from_bytes(padded[i : i + 4], "little")
+                          for i in range(0, len(padded), 4)]
+
+
 def main():
     tb = open(TB).read()
-    frames = make_frames(random.Random(SEED))
+    rng = random.Random(SEED)
+    frames = make_frames(rng)
 
+    num_words = 0
     with (
-        open("tb/eth_mac_data.hex", "w") as data_file,
+        open("tb/eth_mac_words.hex", "w") as word_file,
         open("tb/eth_mac_frames.hex", "w") as frame_file,
     ):
         for div, idle, data, flip in frames:
-            data_file.writelines(f"{b:02x}\n" for b in data)
-            fields = (div, idle, len(data), flip)
-            frame_file.write("{:02x}{:04x}{:04x}{:04x}\n".format(*fields))
+            words = send_words(rng, data)
+            word_file.writelines(f"{w:08x}\n" for w in words)
+            fields = (div, idle, len(data), flip, len(words))
+            frame_file.write("{:02x}{:04x}{:04x}{:04x}{:04x}\n".format(*fields))
+            num_words += len(words)
 
     sizes = (
         ("NumFrames", len(frames)),
-        ("NumBytes", sum(len(f[2]) for f in frames)),
+        ("NumWords", num_words),
     )
     for prefix, suffix, flips in (("", "", False), ("Wire", "_wire", True)):
         outs = []
         for f in frames:
             frame = expected(f[2], 0, f[3] if flips else 0)
             if not frame[-1][2]:
-                outs += frame
+                body = bytes(b for b, _, _ in frame)
+                for i in range(0, len(body), 4):
+                    chunk = body[i : i + 4]
+                    last = i + 4 >= len(body)
+                    outs.append((last << 3 | len(chunk), int.from_bytes(chunk, "little")))
         with open(f"tb/eth_mac_expect{suffix}.hex", "w") as expect_file:
-            for b, last, _ in outs:
-                expect_file.write(f"{int(last):x}{b:02x}\n")
+            for flags, word in outs:
+                expect_file.write(f"{flags:x}{word:08x}\n")
         sizes += ((f"{prefix}NumOut", len(outs)),)
 
     for name, value in sizes:

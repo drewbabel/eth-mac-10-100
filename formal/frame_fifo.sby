@@ -1,6 +1,8 @@
 [tasks]
 prove
 cover
+prove_len: prove len
+cover_len: cover len
 
 [options]
 prove: mode prove
@@ -17,7 +19,8 @@ cover: smtbmc yices
 read -formal synchronizer.sv
 read -formal fifomem.sv
 read -formal frame_fifo.sv
-chparam -set WIDTH 1 -set DEPTH 4 frame_fifo
+len: chparam -set WIDTH 11 -set DEPTH 4 -set LEN_ENTRIES 1 frame_fifo
+~len: chparam -set WIDTH 1 -set DEPTH 4 frame_fifo
 prep -top frame_fifo
 memory_map
 

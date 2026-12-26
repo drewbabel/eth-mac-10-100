@@ -4,7 +4,7 @@ import zlib
 
 SEED = 1
 NUM_RANDOM = 8
-TB = "tb/rmii_line_tb.sv"
+TB = "tb/rmii_phy_if_tb.sv"
 PREAMBLE_BYTES = 7
 PAD_TO_BYTES = 60
 MAX_FRAME_BYTES = 1518
@@ -70,8 +70,8 @@ def main():
     frames = make_frames(random.Random(SEED))
 
     with (
-        open("tb/rmii_line_data.hex", "w") as data_file,
-        open("tb/rmii_line_frames.hex", "w") as frame_file,
+        open("tb/rmii_phy_if_data.hex", "w") as data_file,
+        open("tb/rmii_phy_if_frames.hex", "w") as frame_file,
     ):
         for div, idle, data, stall, flip in frames:
             data_file.writelines(f"{b:02x}\n" for b in data)
@@ -84,7 +84,7 @@ def main():
     )
     for prefix, suffix, flips in (("", "", False), ("Wire", "_wire", True)):
         outs = [o for f in frames for o in expected(f[2], f[3], f[4] if flips else 0)]
-        with open(f"tb/rmii_line_expect{suffix}.hex", "w") as expect_file:
+        with open(f"tb/rmii_phy_if_expect{suffix}.hex", "w") as expect_file:
             for b, last, bad in outs:
                 expect_file.write(f"{bad << 1 | last:x}{b:02x}\n")
         sizes += ((f"{prefix}NumOut", len(outs)),)

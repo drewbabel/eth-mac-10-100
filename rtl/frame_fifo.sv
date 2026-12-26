@@ -3,47 +3,70 @@
 module frame_fifo #(
     parameter int WIDTH = 8,
     parameter int DEPTH = 2048,
+    parameter int LEN_ENTRIES = 0,
     localparam int AW = $clog2(DEPTH)
 ) (
     // Write
-    input  logic             wr_clk,
-    input  logic             wr_rst_n,
-    input  logic             wr_en,
-    input  logic [WIDTH-1:0] wr_data,
-    input  logic             wr_last,
-    input  logic             wr_bad,
+    input wire wr_clk,
+    input wire wr_rst_n,
+
+    input  wire              wr_en,
+    input  wire  [WIDTH-1:0] wr_data,
+    input  wire              wr_last,
+    input  wire              wr_bad,
+    input  wire  [     10:0] wr_len,
     output logic             full,
+    output logic             tx_fits,
 
     // Read
-    input  logic             rd_clk,
-    input  logic             rd_rst_n,
-    input  logic             rd_en,
+    input wire rd_clk,
+    input wire rd_rst_n,
+
+    input  wire              rd_en,
     output logic [WIDTH-1:0] rd_data,
     output logic             rd_last,
     output logic             empty
 );
 
-  logic [AW:0] wr_ptr;
-  logic [AW:0] wr_ptr_next;
-  logic [AW:0] wr_gray;
-  logic [AW:0] frame_bytes;
-  logic        dropping;
-  logic        accept;
-  logic        rewind;
-  logic        commit;
-  logic [AW:0] wr_frames;
-  logic [AW:0] wr_frames_gray;
-  logic [AW:0] rd_gray_sync;
+  localparam int MaxLenBytes = 1518;  // Ethernet maximum
+  localparam int BytesPerWord = 4;
+  localparam int MaxDataWords = (MaxLenBytes + BytesPerWord - 1) / BytesPerWord;
 
-  logic [AW:0] rd_ptr;
-  logic [AW:0] rd_ptr_next;
-  logic [AW:0] rd_gray;
-  logic        do_read;
-  logic        read_out;
-  logic [AW:0] rd_frames;
-  logic [AW:0] rd_frames_now;
-  logic [AW:0] wr_frames_sync;
-  logic [AW:0] wr_frames_rd;
+  localparam logic [AW:0] LenStep = (AW + 1)'(LEN_ENTRIES);
+
+  if (LEN_ENTRIES > 1 || (LEN_ENTRIES == 1 && WIDTH < $bits(wr_len))) begin : g_len_check
+    $error("LEN_ENTRIES is 0 or 1 and a length entry needs WIDTH as wide as wr_len");
+  end
+
+  logic [             AW:0] wr_ptr;
+  logic [             AW:0] wr_ptr_next;
+  logic [             AW:0] wr_fill_cnt;
+  logic [             AW:0] frame_start;
+  logic                     ignore_frame;
+  logic                     write_word;
+  logic                     write_frame_len;
+  logic [           AW-1:0] frame_len_addr;
+  logic [$bits(wr_len)-1:0] frame_len_cnt;
+  logic                     remove_frame;
+  logic                     store_frame;
+  logic                     count_frame;
+  logic                     mem_wr_en;
+  logic [           AW-1:0] mem_wr_addr;
+  logic [          WIDTH:0] mem_wr_data;
+  logic [             AW:0] wr_frame_cnt;
+  logic [             AW:0] wr_frame_cnt_gray;
+  logic [             AW:0] rd_gray_sync;
+  logic [             AW:0] rd_ptr_wr;  // rd_ptr in wr clk
+
+  logic [             AW:0] rd_ptr;
+  logic [             AW:0] rd_ptr_next;
+  logic [             AW:0] rd_gray;
+  logic                     do_read;
+  logic                     read_out;
+  logic [             AW:0] rd_frame_cnt;
+  logic [             AW:0] rd_frame_cnt_now;
+  logic [             AW:0] wr_frame_cnt_sync;
+  logic [             AW:0] wr_frame_cnt_rd;
 
 `ifdef FORMAL
   logic [AW:0] rd_gray_mid;
@@ -60,44 +83,71 @@ module frame_fifo #(
   endfunction
 
   // Write side
-  assign accept = wr_en && !full && !dropping;
-  assign rewind = wr_en && !dropping && (full || (wr_last && wr_bad));
-  assign commit = accept && wr_last && !wr_bad;
-  assign full   = (wr_gray == {~rd_gray_sync[AW:AW-1], rd_gray_sync[AW-2:0]});
+  assign write_word = wr_en && !full && !ignore_frame;
+  assign remove_frame = wr_en && !ignore_frame && (full || (wr_last && wr_bad));
+  assign store_frame = write_word && wr_last && !wr_bad;
+  assign count_frame = (LEN_ENTRIES != 0) ? write_frame_len : store_frame;
+  assign rd_ptr_wr = gray2bin(rd_gray_sync);
+  assign wr_fill_cnt = wr_ptr - rd_ptr_wr;
+  assign full = (wr_fill_cnt >= ($bits(wr_fill_cnt))'(DEPTH - LEN_ENTRIES));
+
+  // +1 for length
+  assign tx_fits = (($bits(wr_ptr))'(DEPTH) - wr_fill_cnt >= ($bits(wr_ptr))'(MaxDataWords + 1));
+
+  always_comb begin
+    mem_wr_en = write_word || write_frame_len;
+    if (write_frame_len) begin
+      mem_wr_addr = frame_len_addr;
+      mem_wr_data = {1'b0, WIDTH'(frame_len_cnt)};
+    end else begin
+      mem_wr_addr = wr_ptr[AW-1:0];
+      mem_wr_data = {wr_last, wr_data};
+    end
+  end
 
   always_comb begin
     wr_ptr_next = wr_ptr;
-    if (rewind) begin
-      wr_ptr_next = wr_ptr - frame_bytes;
-    end else if (accept) begin
+    if (remove_frame) begin
+      wr_ptr_next = frame_start;
+    end else if (write_frame_len) begin
+      wr_ptr_next = wr_ptr + LenStep;
+    end else if (write_word) begin
       wr_ptr_next = wr_ptr + 1'b1;
     end
   end
 
   always_ff @(posedge wr_clk) begin
     if (!wr_rst_n) begin
-      wr_ptr <= '0;
-      wr_gray <= '0;
-      frame_bytes <= '0;
-      dropping <= 1'b0;
-      wr_frames <= '0;
-      wr_frames_gray <= '0;
+      wr_ptr <= LenStep;
+      frame_start <= LenStep;
+      ignore_frame <= 1'b0;
+      wr_frame_cnt <= '0;
+      wr_frame_cnt_gray <= '0;
+      write_frame_len <= 1'b0;
+      frame_len_addr <= '0;
+      frame_len_cnt <= '0;
     end else begin
-      wr_ptr  <= wr_ptr_next;
-      wr_gray <= bin2gray(wr_ptr_next);
-      if (rewind || commit) begin
-        frame_bytes <= '0;
-      end else if (accept) begin
-        frame_bytes <= frame_bytes + 1'b1;
+      wr_ptr <= wr_ptr_next;
+      write_frame_len <= store_frame && (LEN_ENTRIES != 0);
+
+      if (store_frame) begin
+        frame_len_cnt <= wr_len;
       end
+
+      if (write_frame_len) begin  // Next length entry
+        frame_len_addr <= wr_ptr[AW-1:0];
+      end
+
       if (wr_en && wr_last) begin
-        dropping <= 1'b0;
-      end else if (rewind) begin
-        dropping <= 1'b1;
+        ignore_frame <= 1'b0;
+      end else if (remove_frame) begin
+        ignore_frame <= 1'b1;
       end
-      if (commit) begin
-        wr_frames <= wr_frames + 1'b1;
-        wr_frames_gray <= bin2gray(wr_frames + 1'b1);
+
+      if (count_frame) begin
+        frame_start <= wr_ptr_next;
+        wr_frame_cnt <= wr_frame_cnt + 1'b1;
+        wr_frame_cnt_gray <= bin2gray(wr_frame_cnt + 1'b1);
       end
     end
   end
@@ -115,23 +165,23 @@ module frame_fifo #(
 `endif
   );
 
-  // wr_frames_gray into read domain
+  // wr_frame_cnt_gray into read domain
   synchronizer #(
       .WIDTH(AW + 1)
   ) u_frames_sync (
       .clk(rd_clk),
       .rst_n(rd_rst_n),
-      .d(wr_frames_gray),
-      .q(wr_frames_sync)
+      .d(wr_frame_cnt_gray),
+      .q(wr_frame_cnt_sync)
 `ifdef FORMAL,
       .mid(frames_mid)
 `endif
   );
 
   // Read side
-  assign wr_frames_rd = gray2bin(wr_frames_sync);
-  assign rd_frames_now = rd_frames + (read_out && rd_last);
-  assign empty = (wr_frames_rd == rd_frames_now);
+  assign wr_frame_cnt_rd = gray2bin(wr_frame_cnt_sync);
+  assign rd_frame_cnt_now = rd_frame_cnt + (read_out && rd_last);
+  assign empty = (wr_frame_cnt_rd == rd_frame_cnt_now);
   assign do_read = rd_en && !empty;
   assign rd_ptr_next = rd_ptr + do_read;
 
@@ -139,12 +189,12 @@ module frame_fifo #(
     if (!rd_rst_n) begin
       rd_ptr <= '0;
       rd_gray <= '0;
-      rd_frames <= '0;
+      rd_frame_cnt <= '0;
       read_out <= 1'b0;
     end else begin
       rd_ptr <= rd_ptr_next;
       rd_gray <= bin2gray(rd_ptr_next);
-      rd_frames <= rd_frames_now;
+      rd_frame_cnt <= rd_frame_cnt_now;
       read_out <= do_read;
     end
   end
@@ -154,10 +204,10 @@ module frame_fifo #(
       .DEPTH(DEPTH)
   ) u_mem (
       .wr_clk(wr_clk),
-      .wr_en(accept),
-      .full(full),
-      .wr_addr(wr_ptr[AW-1:0]),
-      .wr_data({wr_last, wr_data}),
+      .wr_en(mem_wr_en),
+      .full(full && !write_frame_len),
+      .wr_addr(mem_wr_addr),
+      .wr_data(mem_wr_data),
       .rd_clk(rd_clk),
       .rd_en(rd_en),
       .empty(empty),
@@ -171,6 +221,7 @@ module frame_fifo #(
 
 `ifdef FORMAL
   logic [  AW:0] f_start;
+  logic [  AW:0] f_word_cnt;
   logic [  AW:0] f_rptr_wr;
   logic [  AW:0] o_rdmid;
   logic [  AW:0] o_rptr;
@@ -184,7 +235,8 @@ module frame_fifo #(
   logic [  AW:0] f_ends;
   logic [AW-1:0] f_idx;
 
-  assign f_start = wr_ptr - frame_bytes;
+  assign f_start = frame_start - LenStep;
+  assign f_word_cnt = wr_ptr - frame_start - write_frame_len;
   assign f_fill = wr_ptr - rd_ptr;
   assign f_used = f_start - rd_ptr;
   assign f_rptr_wr = gray2bin(rd_gray_sync);
@@ -194,21 +246,23 @@ module frame_fifo #(
   assign o_rptr = rd_ptr - f_rptr_wr;
   assign o_start = f_start - f_rptr_wr;
   assign o_wptr = wr_ptr - f_rptr_wr;
-  assign o_sync = wr_frames_rd - rd_frames_now;
-  assign o_mid = gray2bin(frames_mid) - rd_frames_now;
-  assign o_wrf = wr_frames - rd_frames_now;
+  assign o_sync = wr_frame_cnt_rd - rd_frame_cnt_now;
+  assign o_mid = gray2bin(frames_mid) - rd_frame_cnt_now;
+  assign o_wrf = wr_frame_cnt - rd_frame_cnt_now;
 
-  // Flops start at zero
+  // Flops start at reset
   initial begin
-    assume (wr_ptr == '0);
-    assume (wr_gray == '0);
-    assume (frame_bytes == '0);
-    assume (!dropping);
-    assume (wr_frames == '0);
-    assume (wr_frames_gray == '0);
+    assume (wr_ptr == LenStep);
+    assume (frame_start == LenStep);
+    assume (!ignore_frame);
+    assume (!write_frame_len);
+    assume (frame_len_addr == '0);
+    assume (frame_len_cnt == '0);
+    assume (wr_frame_cnt == '0);
+    assume (wr_frame_cnt_gray == '0);
     assume (rd_ptr == '0);
     assume (rd_gray == '0);
-    assume (rd_frames == '0);
+    assume (rd_frame_cnt == '0);
     assume (!read_out);
   end
 
@@ -216,10 +270,16 @@ module frame_fifo #(
     assume (wr_rst_n);
     assume (rd_rst_n);
 
+    // Gap after stored frame
+    if (LEN_ENTRIES != 0 && write_frame_len) assume (!wr_en);
+
+    // Length entry
+    if (LEN_ENTRIES == 0) assert (!write_frame_len);
+    if (LEN_ENTRIES != 0) assert (frame_len_addr == f_start[AW-1:0]);
+
     // Gray copies
-    assert (wr_gray == bin2gray(wr_ptr));
     assert (rd_gray == bin2gray(rd_ptr));
-    assert (wr_frames_gray == bin2gray(wr_frames));
+    assert (wr_frame_cnt_gray == bin2gray(wr_frame_cnt));
 
     // Ring order
     assert (o_rdmid <= o_rptr);
@@ -235,10 +295,10 @@ module frame_fifo #(
     if (f_fill == DEPTH) assert (full);
 
     // Frames
-    assert ((rd_ptr == f_start) == (wr_frames == rd_frames_now));
+    assert ((rd_ptr == f_start) == (wr_frame_cnt == rd_frame_cnt_now));
     if (do_read) assert (rd_ptr != f_start);
-    if (rewind) assert (wr_ptr_next == f_start);
-    if (rewind || dropping) assert (!commit);
+    if (remove_frame) assert (wr_ptr_next == f_start + LenStep);
+    if (remove_frame || ignore_frame) assert (!store_frame);
     if (read_out && !rd_last) assert (rd_ptr != f_start);
 
     // Last flags in memory
@@ -246,8 +306,8 @@ module frame_fifo #(
     for (int i = 0; i < DEPTH; i++) begin
       f_idx = AW'(i) - rd_ptr[AW-1:0];
       if (f_idx < f_used) f_ends = f_ends + f_mem[i][WIDTH];
-      f_idx = AW'(i) - f_start[AW-1:0];
-      if (f_idx < frame_bytes) assert (!f_mem[i][WIDTH]);
+      f_idx = AW'(i) - frame_start[AW-1:0];
+      if (f_idx < f_word_cnt) assert (!f_mem[i][WIDTH]);
       if (f_used != 0 && AW'(i) == f_start[AW-1:0] - 1'b1) assert (f_mem[i][WIDTH]);
     end
     assert (f_ends == o_wrf);
@@ -255,14 +315,52 @@ module frame_fifo #(
 
   always @(posedge wr_clk) begin
     cover (full);
-    cover (rewind && full);
-    cover (rewind && wr_bad);
-    cover (commit);
+    cover (remove_frame && full);
+    cover (remove_frame && wr_bad);
+    cover (store_frame);
   end
 
   always @(posedge rd_clk) begin
     cover (read_out && rd_last);
     cover (o_wrf == 2);
+  end
+
+  if (LEN_ENTRIES != 0) begin : g_len_claims
+    logic f_len_vld;
+    logic [AW:0] f_len_ptr;
+    logic [AW:0] f_len_off;
+    logic [$bits(wr_len)-1:0] f_len_pend;
+    logic [$bits(wr_len)-1:0] f_len_val;
+
+    assign f_len_off = f_len_ptr - rd_ptr;
+
+    initial assume (!f_len_vld);
+
+    // Newest counted length
+    always_ff @(posedge wr_clk) begin
+      if (store_frame) f_len_pend <= wr_len;
+      if (write_frame_len) begin
+        f_len_vld <= 1'b1;
+        f_len_ptr <= f_start;
+        f_len_val <= f_len_pend;
+      end
+    end
+
+    always_comb begin
+      for (int i = 0; i < DEPTH; i++) begin
+        if (f_len_vld && f_len_off < f_used && AW'(i) == f_len_ptr[AW-1:0]) begin
+          assert (f_mem[i] == {1'b0, WIDTH'(f_len_val)});
+        end
+      end
+    end
+
+    always @(posedge wr_clk) begin
+      cover (write_frame_len && full);
+    end
+
+    always @(posedge rd_clk) begin
+      cover (f_len_vld && f_len_val != '0 && do_read && rd_ptr == f_len_ptr);
+    end
   end
 `endif
 

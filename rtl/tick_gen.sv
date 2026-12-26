@@ -6,9 +6,11 @@ module tick_gen #(
 `ifdef FORMAL
     output logic [7:0] f_cnt,
 `endif
-    input  logic clk,
-    input  logic rst_n,
-    input  logic clr,
+
+    input wire clk,
+    input wire rst_n,
+
+    input  wire  clr,
     output logic tick
 );
 
