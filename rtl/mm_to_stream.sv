@@ -74,6 +74,66 @@ module mm_to_stream (
     end
   end
 
+`ifdef FORMAL
+  logic f_past_valid = 1'b0;
+  logic f_accept;
+  logic f_extra_word;
+  logic f_cut_frame;
+
+  assign f_accept = (write_tx_data && words_left) || (write_tx_len && len_ok);  // Goes to FIFO
+  assign f_extra_word = write_tx_data && (words_left_cnt == 0);  // No frame open
+  assign f_cut_frame = write_tx_len && (words_left_cnt != 0);  // Old frame unfinished
+
+  always_ff @(posedge hclk) f_past_valid <= 1'b1;
+
+  initial assume (!hrst_n);
+
+  always_comb begin
+    // One write per clock
+    assume (~(write_tx_data & write_tx_len));
+  end
+
+  always_comb begin
+    if (f_past_valid) begin
+      assert (set_tx_err == (f_extra_word || (write_tx_len && !len_ok) || f_cut_frame));
+      assert (wr_bad == f_cut_frame);
+      assert (set_tx_ovf == (full && wr_en));
+    end
+  end
+
+  always_ff @(posedge hclk) begin
+    if (f_past_valid && hrst_n && $past(hrst_n)) begin
+      assert (wr_en == ($past(f_accept) || wr_bad));
+      if (wr_en) assert (wr_data == $past(wdata));
+      // Frame done/cut
+      assert (wr_last == ($past(words_left_cnt == 1 && write_tx_data) || wr_bad));
+
+      // Word counter
+      if ($past(write_tx_len && !len_ok)) begin  // Bad length
+        assert (words_left_cnt == 0);
+      end else if ($past(write_tx_len)) begin  // Good length
+        assert (((words_left_cnt * BytesPerWord) >= $past(wdata)) &&
+                (((words_left_cnt - 1) * BytesPerWord) < $past(wdata)));
+      end else if ($past(write_tx_data && words_left)) begin  // Decrement
+        assert (words_left_cnt == ($past(words_left_cnt) - 1));
+      end else if ($past(!write_tx_len)) begin  // Hold
+        assert (words_left_cnt == $past(words_left_cnt));
+      end
+    end
+    if (f_past_valid && !$past(hrst_n)) assert (words_left_cnt == 0);  // Reset
+  end
+
+  always_ff @(posedge hclk) begin
+    if (f_past_valid && hrst_n) begin
+      cover (wr_en);
+      cover (wr_last);
+      cover (set_tx_err);
+      cover (wr_bad);
+      cover (set_tx_ovf);
+    end
+  end
+`endif
+
 endmodule
 
 `default_nettype wire
