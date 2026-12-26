@@ -49,6 +49,7 @@ module rmii_rx #(
   logic line_end;
   logic [$bits(phy_rxd)-1:0] rxd;
   logic [$bits(phy_rxd)-1:0] rxd_last;
+  logic [$bits(phy_rxd)-1:0] pair_in;
   logic frame_start;
   logic in_frame;
   logic [$clog2(PairsPerByte)-1:0] pair_cnt;  // Increments on each pair
@@ -93,7 +94,9 @@ module rmii_rx #(
   assign pair_valid = crs_dv_last || crs_dv;
   assign line_end = !crs_dv_last && !crs_dv;
 
-  assign next_data = {rxd_last, new_byte[$bits(new_byte)-1:$bits(rxd_last)]};
+  // Idle data ignored
+  assign pair_in = (crs_dv_last || in_frame) ? rxd_last : '0;
+  assign next_data = {pair_in, new_byte[$bits(new_byte)-1:$bits(pair_in)]};
   assign byte_done = in_frame && (pair_cnt == $bits(pair_cnt)'(PairsPerByte - 1));
   assign hold_full = (byte_cnt >= $bits(byte_cnt)'(HoldBytes));
   assign frame_start = tick && pair_valid && !in_frame && (next_data == StartByte);
