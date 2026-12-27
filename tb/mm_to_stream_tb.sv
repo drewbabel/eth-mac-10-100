@@ -285,6 +285,9 @@ module mm_to_stream_tb ();
     test_overflow(MaxLenBytes);
     repeat (OverflowRuns) test_overflow($urandom_range(MaxLenBytes, FitLen + 1));
 
+    // Every bad 11-bit length
+    for (int i = MaxLenBytes + 1; i < 2048; i++) send_bad_len(i);
+
     do_verdict();
   end
 
