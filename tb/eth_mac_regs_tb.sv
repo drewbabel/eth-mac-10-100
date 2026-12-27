@@ -4,7 +4,7 @@ module eth_mac_regs_tb ();
 
   localparam int NumOps = 20000;
   localparam int OpChecks = 6;
-  localparam int DirectedChecks = 2103;
+  localparam int DirectedChecks = 2111;
   localparam int NumMixed = 20000;
   localparam int NumRegs = 8;
   localparam int BusChecks = 6;
@@ -46,6 +46,7 @@ module eth_mac_regs_tb ();
   logic loopback;
   logic rx_enable;
   logic tx_fits;
+  logic tx_idle;
   logic rx_avail;
   logic rx_mid_frame;
   logic [31:0] rx_data;
@@ -77,6 +78,7 @@ module eth_mac_regs_tb ();
       .loopback(loopback),
       .rx_enable(rx_enable),
       .tx_fits(tx_fits),
+      .tx_idle(tx_idle),
       .rx_avail(rx_avail),
       .rx_mid_frame(rx_mid_frame),
       .rx_data(rx_data),
@@ -115,6 +117,7 @@ module eth_mac_regs_tb ();
     wdata = '0;
     strobe = '0;
     tx_fits = 1'b0;
+    tx_idle = 1'b0;
     rx_avail = 1'b0;
     rx_mid_frame = 1'b0;
     rx_data = '0;
@@ -178,15 +181,15 @@ module eth_mac_regs_tb ();
   endtask  // Automatic
 
   task automatic test_status();
-    for (int i = 0; i < 4; i++) begin
+    for (int i = 0; i < 8; i++) begin
       bus_idle();
-      {rx_avail, tx_fits} = 2'(i);
+      {tx_idle, rx_avail, tx_fits} = 3'(i);
       check_read("status", StatusAddr, 32'(i));
       bus_write(StatusAddr, ~32'(i), '1);
       check_read("status after write", StatusAddr, 32'(i));
     end
     bus_idle();
-    {rx_avail, tx_fits} = 2'b00;
+    {tx_idle, rx_avail, tx_fits} = 3'b000;
   endtask  // Automatic
 
   task automatic test_flags();
@@ -271,7 +274,7 @@ module eth_mac_regs_tb ();
   task automatic test_zero_reads();
     logic [31:0] addrs[6] = '{ClearAddr, TxLenAddr, TxDataAddr, RxSkipAddr, LaterAddr, PastAddr};
     pulse_flags(2'b11);
-    {rx_avail, tx_fits} = 2'b11;
+    {tx_idle, rx_avail, tx_fits} = 3'b111;
     rx_data = '1;
     for (int i = 0; i < 6; i++) begin
       check_read("zero read", addrs[i], 32'(0));
@@ -280,7 +283,7 @@ module eth_mac_regs_tb ();
     end
     bus_write(ClearAddr, '1, '1);
     bus_idle();
-    {rx_avail, tx_fits} = 2'b00;
+    {tx_idle, rx_avail, tx_fits} = 3'b000;
     rx_data = '0;
   endtask  // Automatic
 
@@ -333,7 +336,7 @@ module eth_mac_regs_tb ();
     if (ren) begin
       case (addr)
         32'h00: value[2:0] = ref_ctrl;
-        StatusAddr: value[1:0] = {rx_avail, tx_fits};
+        StatusAddr: value[2:0] = {tx_idle, rx_avail, tx_fits};
         FlagsAddr: value[1:0] = ref_flags;
         RxDataAddr: if (rx_avail) value = rx_data;
         default: value = '0;
@@ -368,10 +371,10 @@ module eth_mac_regs_tb ();
 
   task automatic bus_step(input logic is_write, input logic is_read, input logic [31:0] a,
                           input logic [31:0] d, input logic [3:0] s, input logic [1:0] flags,
-                          input logic [1:0] status);
+                          input logic [2:0] status);
     drive_bus(is_write, is_read, a, d, s);
     {set_tx_ovf, set_tx_err} = flags;
-    {rx_avail, tx_fits} = status;
+    {tx_idle, rx_avail, tx_fits} = status;
     rx_data = $urandom;
     @(posedge hclk);
     if (hrst_n) check_bus();
@@ -382,7 +385,7 @@ module eth_mac_regs_tb ();
   task automatic reset_step();
     @(negedge hclk);
     hrst_n = 1'b0;
-    bus_step(1'b1, 1'b0, 32'h00, '1, '1, 2'b11, 2'b11);
+    bus_step(1'b1, 1'b0, 32'h00, '1, '1, 2'b11, 3'b111);
     bus_idle();
     hrst_n = 1'b1;
     {set_tx_ovf, set_tx_err} = 2'b00;
@@ -390,11 +393,11 @@ module eth_mac_regs_tb ();
 
   task automatic test_flags_reset();
     reset_step();
-    bus_step(1'b1, 1'b0, 32'h00, '1, '1, 2'b11, 2'b00);
-    bus_step(1'b0, 1'b1, FlagsAddr, '0, '0, 2'b00, 2'b00);
+    bus_step(1'b1, 1'b0, 32'h00, '1, '1, 2'b11, 3'b000);
+    bus_step(1'b0, 1'b1, FlagsAddr, '0, '0, 2'b00, 3'b000);
     reset_step();
-    bus_step(1'b0, 1'b1, FlagsAddr, '0, '0, 2'b00, 2'b00);
-    bus_step(1'b0, 1'b1, 32'h00, '0, '0, 2'b00, 2'b00);
+    bus_step(1'b0, 1'b1, FlagsAddr, '0, '0, 2'b00, 3'b000);
+    bus_step(1'b0, 1'b1, 32'h00, '0, '0, 2'b00, 3'b000);
   endtask  // Automatic
 
   // One address bit wrong
@@ -413,13 +416,13 @@ module eth_mac_regs_tb ();
     for (int i = 0; i < NumRegs; i++) begin
       for (int b = 0; b < 32; b++) begin
         logic [31:0] near = addrs[i] ^ (32'(1) << b);
-        bus_step(1'b1, 1'b0, 32'h00, '0, '1, 2'b11, 2'b11);
-        bus_step(1'b1, 1'b0, near, '1, '1, 2'b00, 2'b11);
-        bus_step(1'b0, 1'b1, FlagsAddr, '1, '1, 2'b00, 2'b11);
-        bus_step(1'b0, 1'b1, 32'h00, '1, '1, 2'b00, 2'b11);
-        bus_step(1'b1, 1'b0, 32'h00, '1, '1, 2'b11, 2'b11);
-        bus_step(1'b0, 1'b1, near, '1, '1, 2'b00, 2'b11);
-        bus_step(1'b0, 1'b0, near, '1, '1, 2'b00, 2'b11);
+        bus_step(1'b1, 1'b0, 32'h00, '0, '1, 2'b11, 3'b111);
+        bus_step(1'b1, 1'b0, near, '1, '1, 2'b00, 3'b111);
+        bus_step(1'b0, 1'b1, FlagsAddr, '1, '1, 2'b00, 3'b111);
+        bus_step(1'b0, 1'b1, 32'h00, '1, '1, 2'b00, 3'b111);
+        bus_step(1'b1, 1'b0, 32'h00, '1, '1, 2'b11, 3'b111);
+        bus_step(1'b0, 1'b1, near, '1, '1, 2'b00, 3'b111);
+        bus_step(1'b0, 1'b0, near, '1, '1, 2'b00, 3'b111);
       end
     end
   endtask  // Automatic
@@ -434,7 +437,7 @@ module eth_mac_regs_tb ();
       if (2'($urandom) == 2'b00) a ^= 32'(1) << 5'($urandom);
       if (8'($urandom) == 8'd0) reset_step();
       rx_mid_frame = 1'($urandom);
-      bus_step(is_write, is_read, a, $urandom, s, flags, 2'($urandom));
+      bus_step(is_write, is_read, a, $urandom, s, flags, 3'($urandom));
     end
   endtask  // Automatic
 
