@@ -71,7 +71,7 @@ module eth_mac #(
   logic rx_word_bad;
   logic [10:0] rx_frame_len;
   logic rx_words_open;
-  logic rx_enable_q;
+  logic rx_en_q;
   logic store_rx_frame;
 
   logic rx_empty;
@@ -79,8 +79,8 @@ module eth_mac #(
   logic [31:0] rx_rd_data;
   logic rx_rd_last;
   logic rx_rd_valid;
-  logic rx_avail;
-  logic rx_mid_frame;
+  logic rx_valid;
+  logic rx_in_frame;
   logic read_rx_data;
   logic skip_rx_frame;
   logic drop_rx_word;
@@ -89,11 +89,11 @@ module eth_mac #(
 
   logic reg_speed_100;
   logic reg_loopback;
-  logic reg_rx_enable;
-  logic rx_trigger_enable;
+  logic reg_rx_en;
+  logic rx_trigger_en;
   logic speed_100;
   logic loopback;
-  logic rx_enable;
+  logic rx_en;
 
   // Both sides reset together
   fifo_reset u_fifo_reset (
@@ -118,12 +118,12 @@ module eth_mac #(
       .request_stall(request_stall),
       .speed_100(reg_speed_100),
       .loopback(reg_loopback),
-      .rx_enable(reg_rx_enable),
-      .rx_trigger_enable(rx_trigger_enable),
+      .rx_en(reg_rx_en),
+      .rx_trigger_en(rx_trigger_en),
       .tx_fits(tx_fits && tx_open),
       .tx_idle(tx_idle),
-      .rx_avail(rx_avail),
-      .rx_mid_frame(rx_mid_frame),
+      .rx_valid(rx_valid),
+      .rx_in_frame(rx_in_frame),
       .rx_data(rx_rd_data),
       .set_tx_err(set_tx_err),
       .set_tx_ovf(set_tx_ovf),
@@ -138,8 +138,8 @@ module eth_mac #(
   ) u_ctrl_sync (
       .clk(clk),
       .rst_n(rst_n),
-      .d({reg_rx_enable, reg_loopback, reg_speed_100}),
-      .q({rx_enable, loopback, speed_100})
+      .d({reg_rx_en, reg_loopback, reg_speed_100}),
+      .q({rx_en, loopback, speed_100})
   );
 
   // Bus to line
@@ -264,15 +264,15 @@ module eth_mac #(
   );
 
   // First word decides
-  assign store_rx_frame = rx_words_open ? rx_enable_q : rx_enable;
+  assign store_rx_frame = rx_words_open ? rx_en_q : rx_en;
 
   always_ff @(posedge clk) begin
     if (!line_rst_n) begin
       rx_words_open <= 1'b0;
-      rx_enable_q   <= 1'b0;
+      rx_en_q   <= 1'b0;
     end else if (rx_word_valid) begin
       rx_words_open <= !rx_word_last;
-      rx_enable_q   <= store_rx_frame;
+      rx_en_q   <= store_rx_frame;
     end
   end
 
@@ -315,14 +315,14 @@ module eth_mac #(
   // One word per clock
   assign drop_rx_word = skip_rx_frame || rx_skipping;
   assign take_rx_word = read_rx_data || drop_rx_word;
-  assign rx_avail = rx_rd_valid && !rx_skipping;
+  assign rx_valid = rx_rd_valid && !rx_skipping;
 
   always_ff @(posedge hclk) begin
     if (!host_rst_n) begin
-      rx_mid_frame <= 1'b0;
+      rx_in_frame <= 1'b0;
       rx_skipping  <= 1'b0;
     end else if (take_rx_word) begin
-      rx_mid_frame <= !rx_rd_last;
+      rx_in_frame <= !rx_rd_last;
       rx_skipping  <= drop_rx_word && !rx_rd_last;
     end
   end
