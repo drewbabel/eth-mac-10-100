@@ -169,7 +169,7 @@ module eth_mac_regs #(
   // Register reads
   always_comb begin
     if (f_past_valid && hrst_n && ren) begin
-      if (addr == ADDR_WIDTH'('h04)) assert (rdata == {30'b0, rx_avail, tx_fits});
+      if (addr == ADDR_WIDTH'('h04)) assert (rdata == {29'b0, tx_idle, rx_avail, tx_fits});
       if (addr == ADDR_WIDTH'('h08)) assert (rdata == {30'b0, f_ovf, f_err});
       if (addr == ADDR_WIDTH'('h10)) assert (rdata == '0);
       if (addr == ADDR_WIDTH'('h14)) assert (rdata == '0);
@@ -218,6 +218,7 @@ module eth_mac_regs #(
       cover ($past(f_err && f_ovf && f_clear) && !f_err && f_ovf);
       cover ($past(f_err && f_ovf && f_clear) && f_err && !f_ovf);
       cover (ren && (addr == ADDR_WIDTH'('h04)) && rx_avail && tx_fits);
+      cover (ren && (addr == ADDR_WIDTH'('h04)) && tx_idle && !rx_avail && !tx_fits);
       cover (ren && (addr == ADDR_WIDTH'('h08)) && f_err && f_ovf);
       cover (ren && (addr == ADDR_WIDTH'('h10)) && f_err && f_ovf);
       cover (ren && (addr == ADDR_WIDTH'('h14)) && f_err && f_ovf);
