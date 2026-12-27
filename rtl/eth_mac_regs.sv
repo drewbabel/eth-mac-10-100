@@ -19,55 +19,53 @@ module eth_mac_regs #(
     output logic loopback,
     output logic rx_enable,
 
-    input wire tx_fits,
-    input wire tx_idle,
+    input wire tx_fits,   // Room for largest frame
+    input wire tx_idle,   // Every written frame sent
     input wire rx_avail,
-    input wire rx_mid_frame,
-    input wire [31:0] rx_data,
 
-    input wire set_tx_err,
-    input wire set_tx_ovf,
+    input wire set_tx_err,  // Software write error
+    input wire set_tx_ovf,  // Write while FIFO full
 
     output logic write_tx_len,
     output logic write_tx_data,
+
+    input wire [31:0] rx_data,
+    input wire rx_mid_frame,  // Frame partly read
     output logic read_rx_data,
     output logic skip_rx_frame
 );
 
   localparam logic [ADDR_WIDTH-1:0] CtrlAddr = '0;
   localparam logic [ADDR_WIDTH-1:0] StatusAddr = ADDR_WIDTH'('h04);
-  localparam logic [ADDR_WIDTH-1:0] FlagsAddr = ADDR_WIDTH'('h08);
-  localparam logic [ADDR_WIDTH-1:0] ClearAddr = ADDR_WIDTH'('h10);
-  localparam logic [ADDR_WIDTH-1:0] TxLenAddr = ADDR_WIDTH'('h14);
+  localparam logic [ADDR_WIDTH-1:0] FlagsAddr = ADDR_WIDTH'('h08);  // Held send errors
+  localparam logic [ADDR_WIDTH-1:0] ClearAddr = ADDR_WIDTH'('h10);  // 1 clears that flag
+  localparam logic [ADDR_WIDTH-1:0] TxLenAddr = ADDR_WIDTH'('h14);  // In bytes
   localparam logic [ADDR_WIDTH-1:0] TxDataAddr = ADDR_WIDTH'('h18);
   localparam logic [ADDR_WIDTH-1:0] RxDataAddr = ADDR_WIDTH'('h1C);
-  localparam logic [ADDR_WIDTH-1:0] RxSkipAddr = ADDR_WIDTH'('h20);
+  localparam logic [ADDR_WIDTH-1:0] RxSkipAddr = ADDR_WIDTH'('h20);  // Drop rest of frame
+
   localparam int CtrlBits = 3;
   localparam int FlagBits = 2;
 
   logic [CtrlBits-1:0] ctrl_q;
-  logic ctrl_hit;
   logic [FlagBits-1:0] flags_q;
   logic [FlagBits-1:0] flags_set;
   logic [FlagBits-1:0] flags_clear;
 
-  assign ctrl_hit = (addr == CtrlAddr);
-
   always_ff @(posedge hclk) begin
     if (!hrst_n) begin
       ctrl_q <= '0;
-    end else if (wen && ctrl_hit && strobe[0]) begin
+    end else if (wen && (addr == CtrlAddr) && strobe[0]) begin
       ctrl_q <= wdata[CtrlBits-1:0];
     end
   end
 
-  assign speed_100 = ctrl_q[0];
-  assign loopback = ctrl_q[1];
-  assign rx_enable = ctrl_q[2];
+  assign {rx_enable, loopback, speed_100} = ctrl_q;
 
   assign flags_set = {set_tx_ovf, set_tx_err};
   assign flags_clear = (wen && (addr == ClearAddr) && strobe[0]) ? wdata[FlagBits-1:0] : '0;
 
+  // Set beats clear
   always_ff @(posedge hclk) begin
     if (!hrst_n) begin
       flags_q <= '0;
@@ -76,8 +74,11 @@ module eth_mac_regs #(
     end
   end
 
+  // Whole words only
   assign write_tx_len  = wen && (addr == TxLenAddr) && (&strobe);
   assign write_tx_data = wen && (addr == TxDataAddr) && (&strobe);
+
+  // Reading removes the word
   assign read_rx_data  = ren && (addr == RxDataAddr) && rx_avail;
   assign skip_rx_frame = wen && (addr == RxSkipAddr) && strobe[0] && rx_mid_frame;
 
