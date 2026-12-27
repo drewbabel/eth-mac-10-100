@@ -2,7 +2,7 @@
 
 module synchronizer_tb ();
 
-  localparam int MinChecks = 2000;
+  localparam int MinChecks = 2400;
 
   int checks;
   int errors;
@@ -11,15 +11,16 @@ module synchronizer_tb ();
   synchronizer_bench #(.WIDTH(4)) std_bench ();
 
   // Widths the design uses
+  synchronizer_bench #(.WIDTH(1)) idle_bench ();
   synchronizer_bench #(.WIDTH(2)) ctrl_bench ();
   synchronizer_bench #(.WIDTH(3)) line_bench ();
   synchronizer_bench #(.WIDTH(5)) small_fifo_bench ();
   synchronizer_bench #(.WIDTH(10)) fifo_bench ();
 
   assign checks = std_bench.checks + ctrl_bench.checks + line_bench.checks +
-      small_fifo_bench.checks + fifo_bench.checks;
+      small_fifo_bench.checks + fifo_bench.checks + idle_bench.checks;
   assign errors = std_bench.errors + ctrl_bench.errors + line_bench.errors +
-      small_fifo_bench.errors + fifo_bench.errors;
+      small_fifo_bench.errors + fifo_bench.errors + idle_bench.errors;
 
   initial begin
     if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
@@ -43,7 +44,7 @@ module synchronizer_tb ();
     $dumpfile("tb.vcd");
     $dumpvars(0, synchronizer_tb);
     wait (std_bench.done && ctrl_bench.done && line_bench.done && small_fifo_bench.done &&
-          fifo_bench.done);
+          fifo_bench.done && idle_bench.done);
     #1 verdict();
   end
 

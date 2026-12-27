@@ -232,8 +232,8 @@ module eth_mac_bench #(
   logic [1:0] pair_seen;
   logic [2:0] pins_mid;
   logic [31:0] rdata_mid;
-  logic ren_early;
-  logic ren_mid;
+  time read_at = 0;
+  time mid_at = 0;
 
   always #5 if (clk_run) clk = ~clk;
   always #(HCLK_HALF) if (hclk_run) hclk = ~hclk;
@@ -791,6 +791,7 @@ module eth_mac_bench #(
     set_mode(loop_on, 1);
     send_burst(30, 64);
     wait_status(1, 1'b1);
+    read_words(30, 64, 0, 3);
     write_reg(TxDataAddr, 32'(0));
     check_reg("flag before reset", FlagsAddr, 32'(1));
     send_burst(31, 200);
@@ -816,6 +817,7 @@ module eth_mac_bench #(
     @(posedge hclk);
     send_burst(35, 60);
     wait_line();
+    write_reg(RxSkipAddr, 32'(1));
     read_burst(35, 60);
     check_quiet(32'(0));
   endtask  // Automatic
@@ -1410,20 +1412,21 @@ module eth_mac_bench #(
   end
 
   // Outputs move after posedge
-  always @(negedge clk) pins_mid = {phy_tx_en, phy_txd};
-  always @(negedge hclk) {ren_mid, rdata_mid} = {ren && ren_early, rdata};
-
-  // Read settled before negedge
+  always @(posedge clk) #4 pins_mid = {phy_tx_en, phy_txd};
   always @(posedge hclk) begin
-    #(HCLK_HALF - 1) ren_early = ren;
+    #(HCLK_HALF) {mid_at, rdata_mid} = {$time, rdata};
+    #1 if (read_at >= mid_at) {mid_at, rdata_mid} = {$time, rdata};
   end
+
+  // Read settled before sample
+  always @(posedge ren) read_at = $time;
 
   always @(posedge clk) begin
     if (rst_n) check("pins steady", 32'({phy_tx_en, phy_txd}), 32'(pins_mid));
   end
 
   always @(posedge hclk) begin
-    if (ren && ren_mid) check("rdata steady", rdata, rdata_mid);
+    if (ren && read_at < mid_at) check("rdata steady", rdata, rdata_mid);
   end
 
 endmodule
