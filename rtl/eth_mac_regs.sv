@@ -20,6 +20,7 @@ module eth_mac_regs #(
     output logic rx_enable,
 
     input wire tx_fits,
+    input wire tx_idle,
     input wire rx_avail,
     input wire rx_mid_frame,
     input wire [31:0] rx_data,
@@ -85,7 +86,7 @@ module eth_mac_regs #(
     if (ren) begin
       case (addr)
         CtrlAddr: rdata = 32'(ctrl_q);
-        StatusAddr: rdata = 32'({rx_avail, tx_fits});
+        StatusAddr: rdata = 32'({tx_idle, rx_avail, tx_fits});
         FlagsAddr: rdata = 32'(flags_q);
         RxDataAddr: rdata = rx_avail ? rx_data : '0;
         default: rdata = '0;

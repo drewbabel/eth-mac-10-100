@@ -45,6 +45,11 @@ module eth_mac #(
   logic tx_full;
   logic tx_fits;
   logic tx_open;
+  logic tx_frame_open;
+  logic tx_drained;
+  logic line_tx_idle;
+  logic line_tx_idle_sync;
+  logic tx_idle;
   logic tx_empty;
   logic tx_rd_en;
   logic [31:0] tx_rd_data;
@@ -114,6 +119,7 @@ module eth_mac #(
       .loopback(reg_loopback),
       .rx_enable(reg_rx_enable),
       .tx_fits(tx_fits && tx_open),
+      .tx_idle(tx_idle),
       .rx_avail(rx_avail),
       .rx_mid_frame(rx_mid_frame),
       .rx_data(rx_rd_data),
@@ -145,6 +151,7 @@ module eth_mac #(
       .wr_en(tx_wr_en),
       .wr_data(tx_wr_data),
       .wr_last(tx_wr_last),
+      .frame_open(tx_frame_open),
       .set_tx_err(set_tx_err),
       .wr_bad(tx_wr_bad),
       .set_tx_ovf(set_tx_ovf)
@@ -163,6 +170,7 @@ module eth_mac #(
       .wr_len('0),
       .full(tx_full),
       .tx_fits(tx_fits),
+      .tx_drained(tx_drained),
       .rd_clk(clk),
       .rd_rst_n(line_rst_n),
       .rd_en(tx_rd_en),
@@ -218,6 +226,24 @@ module eth_mac #(
       .phy_rxd(phy_rxd)
   );
 
+  // Falls with first read
+  always_ff @(posedge clk) begin
+    if (!line_rst_n) begin
+      line_tx_idle <= 1'b0;
+    end else begin
+      line_tx_idle <= tx_empty && !tx_word_valid && !line_tx_valid && !phy_tx_en;
+    end
+  end
+
+  synchronizer u_tx_idle_sync (
+      .clk(hclk),
+      .rst_n(host_rst_n),
+      .d(line_tx_idle),
+      .q(line_tx_idle_sync)
+  );
+
+  assign tx_idle = !tx_frame_open && tx_drained && line_tx_idle_sync;
+
   // Line to bus
   bytes_to_word u_packer (
       .clk(clk),
@@ -262,6 +288,7 @@ module eth_mac #(
       .wr_len(rx_frame_len),
       .full(),
       .tx_fits(),
+      .tx_drained(),
       .rd_clk(hclk),
       .rd_rst_n(host_rst_n),
       .rd_en(rx_rd_en),
