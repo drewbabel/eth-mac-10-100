@@ -13,6 +13,7 @@ module mm_to_stream (
     output logic        wr_en,
     output logic [31:0] wr_data,
     output logic        wr_last,
+    output logic        frame_open,
 
     output logic set_tx_err,  // Software write error
     output logic wr_bad,      // Unfinished frame overwritten
@@ -37,6 +38,7 @@ module mm_to_stream (
   assign wr_en = wr_en_q || wr_bad;
   assign wr_data = wr_data_q;
   assign wr_last = wr_last_q || wr_bad;
+  assign frame_open = words_left;
   assign set_tx_err = extra_word || bad_len || wr_bad;
   assign wr_bad = write_tx_len && words_left;
   assign set_tx_ovf = full && wr_en;
