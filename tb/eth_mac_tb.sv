@@ -132,6 +132,7 @@ module eth_mac_bench #(
   localparam logic [31:0] TxLenAddr = 32'h14;
   localparam logic [31:0] TxDataAddr = 32'h18;
   localparam logic [31:0] RxDataAddr = 32'h1C;
+  localparam logic [31:0] RxSkipAddr = 32'h20;
 
   logic clk = 0;
   logic hclk = 0;
@@ -368,7 +369,7 @@ module eth_mac_bench #(
 
   function automatic logic writable(input logic [31:0] reg_addr);
     writable = (reg_addr == CtrlAddr) || (reg_addr == ClearAddr) || (reg_addr == TxLenAddr) ||
-        (reg_addr == TxDataAddr);
+        (reg_addr == TxDataAddr) || (reg_addr == RxSkipAddr);
   endfunction
 
   // Any enable and strobe
@@ -430,13 +431,13 @@ module eth_mac_bench #(
   endtask  // Automatic
 
   // One read each cycle
-  task automatic read_burst(input int tag, input int len);
+  task automatic read_words(input int tag, input int len, input int first, input int num_words);
     int exp_len = line_bytes(len);
     logic [31:0] mask;
     logic [31:0] exp;
     while (bus_busy) @(posedge hclk);
     bus_busy = 1'b1;
-    for (int k = -1; k < (exp_len + 3) / 4; k++) begin
+    for (int k = first - 1; k < first + num_words - 1; k++) begin
       #1 ren = 1'b1;
       addr = RxDataAddr;
       mask = (k < 0) ? '1 : byte_mask(exp_len - 4 * k);
@@ -446,6 +447,15 @@ module eth_mac_bench #(
     end
     #1 ren = 1'b0;
     bus_busy = 1'b0;
+  endtask  // Automatic
+
+  // Length word included
+  function automatic int read_count(input int len);
+    read_count = 1 + (line_bytes(len) + 3) / 4;
+  endfunction
+
+  task automatic read_burst(input int tag, input int len);
+    read_words(tag, len, 0, read_count(len));
   endtask  // Automatic
 
   task automatic wait_status(input int index, input logic value);
@@ -625,6 +635,99 @@ module eth_mac_bench #(
     for (int i = 0; i < 4; i++) send_burst(20 + i, 1 + 21 * i);
     wait_line();
     for (int i = 0; i < 4; i++) read_burst(20 + i, 1 + 21 * i);
+    check_quiet(32'(0));
+  endtask  // Automatic
+
+  // Data words must remain
+  task automatic skip_frame(input int len, input int words_read);
+    logic [31:0] data;
+    write_reg(RxSkipAddr, $urandom);
+    for (int k = 1; k < read_count(len) - words_read; k++) begin
+      read_reg(k[0] ? RxDataAddr : StatusAddr, data);
+      if (k[0]) check("no data in skip", data, 32'(0));
+      else check("nothing in skip", 32'(data[1]), 32'(0));
+    end
+  endtask  // Automatic
+
+  // Two frames waiting
+  task automatic test_skip_at(input int len, input int words_read);
+    int next_len = 60 + words_read % 5;
+    send_burst(40, len);
+    send_burst(41, next_len);
+    wait_line();
+    read_words(40, len, 0, words_read);
+    skip_frame(len, words_read);
+    read_burst(41, next_len);
+    check_reg("both frames gone", StatusAddr, 32'(1));
+  endtask  // Automatic
+
+  // No frame being read
+  task automatic test_skip_nothing();
+    write_reg(RxSkipAddr, 32'(1));
+    for (int i = 0; i < 3; i++) send_burst(42 + i, 61 + i);
+    wait_line();
+    for (int i = 0; i < 3; i++) begin
+      write_reg(RxSkipAddr, 32'(1));
+      read_burst(42 + i, 61 + i);
+    end
+    repeat (3) write_reg(RxSkipAddr, 32'(1));
+    check_reg("no frame to skip", StatusAddr, 32'(1));
+    send_burst(45, 64);
+    wait_line();
+    read_burst(45, 64);
+  endtask  // Automatic
+
+  // Other addresses and strobes
+  task automatic test_skip_decode();
+    logic [31:0] near;
+    send_burst(46, 64);
+    wait_line();
+    read_words(46, 64, 0, 2);
+    for (int b = 0; b < 32; b++) begin
+      near = RxSkipAddr ^ (32'd1 << b);
+      if (!writable(near)) write_reg(near, '1);
+    end
+    for (int s = 0; s < 16; s += 2) drive_bus(1'b1, 1'b0, RxSkipAddr, '1, 4'(s));
+    drive_bus(1'b0, 1'b0, RxSkipAddr, '1, 4'hF);
+    drive_bus(1'b0, 1'b1, RxSkipAddr, '1, 4'hF);
+    read_words(46, 64, 2, read_count(64) - 2);
+  endtask  // Automatic
+
+  task automatic test_skip();
+    set_mode(1'b0, 1);
+    for (int n = 1; n < read_count(61); n++) test_skip_at(61, n);
+    for (int i = 0; i < 4; i++) test_skip_at(MaxLenBytes - 4, 1 + 100 * i);
+    test_skip_nothing();
+    test_skip_decode();
+
+    // Second write ignored
+    for (int i = 0; i < 3; i++) send_burst(50 + i, 200);
+    wait_line();
+    read_words(50, 200, 0, 1);
+    repeat (3) write_reg(RxSkipAddr, 32'(1));
+    wait_status(1, 1'b1);
+    write_reg(RxSkipAddr, 32'(1));
+    read_burst(51, 200);
+    read_burst(52, 200);
+
+    // Next frame arrives later
+    for (int i = 0; i < 4; i++) begin
+      send_burst(53, 400);
+      wait_line();
+      read_words(53, 400, 0, 5);
+      fork
+        peer_frame(54, 80 + i);
+        begin
+          repeat (int'(7'($urandom))) @(posedge hclk);
+          skip_frame(400, 5);
+          check_reg("no frame after skip", StatusAddr, 32'(1));
+          check_reg("no word after skip", RxDataAddr, 32'(0));
+        end
+      join
+      @(posedge hclk);
+      wait_status(1, 1'b1);
+      read_burst(54, 80 + i);
+    end
     check_quiet(32'(0));
   endtask  // Automatic
 
@@ -935,6 +1038,7 @@ module eth_mac_bench #(
       test_decode();
       test_send_errors();
       test_overflow();
+      test_skip();
       test_bursts(1'b0, 1);
       test_bursts(1'b1, 10);
       test_bursts(1'b0, 10);

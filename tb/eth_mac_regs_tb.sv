@@ -4,10 +4,10 @@ module eth_mac_regs_tb ();
 
   localparam int NumOps = 20000;
   localparam int OpChecks = 5;
-  localparam int DirectedChecks = 1045;
+  localparam int DirectedChecks = 2103;
   localparam int NumMixed = 20000;
-  localparam int NumRegs = 7;
-  localparam int BusChecks = 5;
+  localparam int NumRegs = 8;
+  localparam int BusChecks = 6;
   localparam int AliasSteps = 7;
   localparam int ResetSteps = 4;
   localparam int EdgeChecks = 8;
@@ -25,7 +25,8 @@ module eth_mac_regs_tb ();
   localparam logic [31:0] TxDataAddr = 32'h18;
   localparam logic [31:0] RxDataAddr = 32'h1C;
   localparam logic [31:0] LaterAddr = 32'h0C;
-  localparam logic [31:0] PastAddr = 32'h20;
+  localparam logic [31:0] RxSkipAddr = 32'h20;
+  localparam logic [31:0] PastAddr = 32'h24;
 
   int checks = 0;
   int errors = 0;
@@ -45,12 +46,14 @@ module eth_mac_regs_tb ();
   logic loopback;
   logic tx_fits;
   logic rx_avail;
+  logic rx_mid_frame;
   logic [31:0] rx_data;
   logic set_tx_err;
   logic set_tx_ovf;
   logic write_tx_len;
   logic write_tx_data;
   logic read_rx_data;
+  logic skip_rx_frame;
 
   logic [1:0] model;
   logic [1:0] ref_ctrl;
@@ -73,12 +76,14 @@ module eth_mac_regs_tb ();
       .loopback(loopback),
       .tx_fits(tx_fits),
       .rx_avail(rx_avail),
+      .rx_mid_frame(rx_mid_frame),
       .rx_data(rx_data),
       .set_tx_err(set_tx_err),
       .set_tx_ovf(set_tx_ovf),
       .write_tx_len(write_tx_len),
       .write_tx_data(write_tx_data),
-      .read_rx_data(read_rx_data)
+      .read_rx_data(read_rx_data),
+      .skip_rx_frame(skip_rx_frame)
   );
 
   task automatic check(input string name, input logic [31:0] got, input logic [31:0] exp);
@@ -109,6 +114,7 @@ module eth_mac_regs_tb ();
     strobe = '0;
     tx_fits = 1'b0;
     rx_avail = 1'b0;
+    rx_mid_frame = 1'b0;
     rx_data = '0;
     set_tx_err = 1'b0;
     set_tx_ovf = 1'b0;
@@ -260,11 +266,11 @@ module eth_mac_regs_tb ();
   endtask  // Automatic
 
   task automatic test_zero_reads();
-    logic [31:0] addrs[5] = '{ClearAddr, TxLenAddr, TxDataAddr, LaterAddr, PastAddr};
+    logic [31:0] addrs[6] = '{ClearAddr, TxLenAddr, TxDataAddr, RxSkipAddr, LaterAddr, PastAddr};
     pulse_flags(2'b11);
     {rx_avail, tx_fits} = 2'b11;
     rx_data = '1;
-    for (int i = 0; i < 5; i++) begin
+    for (int i = 0; i < 6; i++) begin
       check_read("zero read", addrs[i], 32'(0));
       bus_write(addrs[i], '1, '1);
       check_read("zero read after write", addrs[i], 32'(0));
@@ -293,6 +299,30 @@ module eth_mac_regs_tb ();
       check("read_rx_data with none", 32'(read_rx_data), 32'(0));
     end
     bus_idle();
+  endtask  // Automatic
+
+  // Any data, low strobe
+  task automatic test_rx_skip();
+    for (int v = 0; v < 2; v++) begin
+      for (int a = 0; a <= int'(PastAddr); a += 4) begin
+        for (int s = 0; s < 16; s++) begin
+          bus_idle();
+          rx_mid_frame = 1'(v);
+          rx_avail = !rx_mid_frame;
+          bus_write(32'(a), $urandom, 4'(s));
+          check("skip_rx_frame", 32'(skip_rx_frame), 32'(32'(a) == RxSkipAddr && s[0] && v == 1));
+          drive_bus(1'b0, 1'b1, 32'(a), '1, 4'(s));
+          @(posedge hclk);
+          check("skip_rx_frame on read", 32'(skip_rx_frame), 32'(0));
+          drive_bus(1'b0, 1'b0, 32'(a), '1, 4'(s));
+          @(posedge hclk);
+          check("skip_rx_frame idle", 32'(skip_rx_frame), 32'(0));
+        end
+      end
+    end
+    bus_idle();
+    rx_mid_frame = 1'b0;
+    rx_avail = 1'b0;
   endtask  // Automatic
 
   function automatic logic [31:0] ref_rdata();
@@ -328,6 +358,8 @@ module eth_mac_regs_tb ();
     check("bus write_tx_data", 32'(write_tx_data),
           32'(wen && addr == TxDataAddr && strobe == 4'hF));
     check("bus read_rx_data", 32'(read_rx_data), 32'(ren && addr == RxDataAddr && rx_avail));
+    check("bus skip_rx_frame", 32'(skip_rx_frame),
+          32'(wen && addr == RxSkipAddr && strobe[0] && rx_mid_frame));
     check("bus control", 32'({loopback, speed_100}), 32'(ref_ctrl));
   endtask  // Automatic
 
@@ -371,8 +403,10 @@ module eth_mac_regs_tb ();
         ClearAddr,
         TxLenAddr,
         TxDataAddr,
-        RxDataAddr
+        RxDataAddr,
+        RxSkipAddr
     };
+    rx_mid_frame = 1'b1;
     for (int i = 0; i < NumRegs; i++) begin
       for (int b = 0; b < 32; b++) begin
         logic [31:0] near = addrs[i] ^ (32'(1) << b);
@@ -391,11 +425,12 @@ module eth_mac_regs_tb ();
     for (int i = 0; i < NumMixed; i++) begin
       logic is_write = 1'($urandom);
       logic is_read = !is_write && (2'($urandom) != 2'b00);
-      logic [31:0] a = 32'(3'($urandom)) << 2;
+      logic [31:0] a = 32'($urandom_range(NumRegs)) << 2;
       logic [3:0] s = 1'($urandom) ? 4'hF : 4'($urandom);
       logic [1:0] flags = (2'($urandom) == 2'b00) ? 2'($urandom) : 2'b00;
       if (2'($urandom) == 2'b00) a ^= 32'(1) << 5'($urandom);
       if (8'($urandom) == 8'd0) reset_step();
+      rx_mid_frame = 1'($urandom);
       bus_step(is_write, is_read, a, $urandom, s, flags, 2'($urandom));
     end
   endtask  // Automatic
@@ -438,6 +473,7 @@ module eth_mac_regs_tb ();
     test_tx_outputs();
     test_zero_reads();
     test_rx_data();
+    test_rx_skip();
     test_clock_edge();
     test_flags_reset();
     test_alias();
