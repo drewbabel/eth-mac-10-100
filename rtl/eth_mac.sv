@@ -65,6 +65,9 @@ module eth_mac #(
   logic rx_word_last;
   logic rx_word_bad;
   logic [10:0] rx_frame_len;
+  logic rx_words_open;
+  logic rx_enable_q;
+  logic store_rx_frame;
 
   logic rx_empty;
   logic rx_rd_en;
@@ -81,8 +84,10 @@ module eth_mac #(
 
   logic reg_speed_100;
   logic reg_loopback;
+  logic reg_rx_enable;
   logic speed_100;
   logic loopback;
+  logic rx_enable;
 
   // Both sides reset together
   fifo_reset u_fifo_reset (
@@ -107,6 +112,7 @@ module eth_mac #(
       .request_stall(request_stall),
       .speed_100(reg_speed_100),
       .loopback(reg_loopback),
+      .rx_enable(reg_rx_enable),
       .tx_fits(tx_fits && tx_open),
       .rx_avail(rx_avail),
       .rx_mid_frame(rx_mid_frame),
@@ -120,12 +126,12 @@ module eth_mac #(
   );
 
   synchronizer #(
-      .WIDTH(2)
+      .WIDTH(3)
   ) u_ctrl_sync (
       .clk(clk),
       .rst_n(rst_n),
-      .d({reg_loopback, reg_speed_100}),
-      .q({loopback, speed_100})
+      .d({reg_rx_enable, reg_loopback, reg_speed_100}),
+      .q({rx_enable, loopback, speed_100})
   );
 
   // Bus to line
@@ -229,6 +235,19 @@ module eth_mac #(
       .frame_len(rx_frame_len)
   );
 
+  // First word decides
+  assign store_rx_frame = rx_words_open ? rx_enable_q : rx_enable;
+
+  always_ff @(posedge clk) begin
+    if (!line_rst_n) begin
+      rx_words_open <= 1'b0;
+      rx_enable_q   <= 1'b0;
+    end else if (rx_word_valid) begin
+      rx_words_open <= !rx_word_last;
+      rx_enable_q   <= store_rx_frame;
+    end
+  end
+
   frame_fifo #(
       .WIDTH($bits(rx_rd_data)),
       .DEPTH(FIFO_DEPTH / 4),
@@ -236,7 +255,7 @@ module eth_mac #(
   ) u_rx_fifo (
       .wr_clk(clk),
       .wr_rst_n(line_rst_n),
-      .wr_en(rx_word_valid),
+      .wr_en(rx_word_valid && store_rx_frame),
       .wr_data(rx_word_data),
       .wr_last(rx_word_last),
       .wr_bad(rx_word_bad),

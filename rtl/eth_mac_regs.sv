@@ -17,6 +17,7 @@ module eth_mac_regs #(
 
     output logic speed_100,
     output logic loopback,
+    output logic rx_enable,
 
     input wire tx_fits,
     input wire rx_avail,
@@ -40,7 +41,7 @@ module eth_mac_regs #(
   localparam logic [ADDR_WIDTH-1:0] TxDataAddr = ADDR_WIDTH'('h18);
   localparam logic [ADDR_WIDTH-1:0] RxDataAddr = ADDR_WIDTH'('h1C);
   localparam logic [ADDR_WIDTH-1:0] RxSkipAddr = ADDR_WIDTH'('h20);
-  localparam int CtrlBits = 2;
+  localparam int CtrlBits = 3;
   localparam int FlagBits = 2;
 
   logic [CtrlBits-1:0] ctrl_q;
@@ -61,6 +62,7 @@ module eth_mac_regs #(
 
   assign speed_100 = ctrl_q[0];
   assign loopback = ctrl_q[1];
+  assign rx_enable = ctrl_q[2];
 
   assign flags_set = {set_tx_ovf, set_tx_err};
   assign flags_clear = (wen && (addr == ClearAddr) && strobe[0]) ? wdata[FlagBits-1:0] : '0;
@@ -124,7 +126,7 @@ module eth_mac_regs #(
 
   always_comb begin
     if (f_past_valid) begin
-      assert ({loopback, speed_100} == f_ctrl);
+      assert ({rx_enable, loopback, speed_100} == f_ctrl);
       if (ren && (addr == '0)) assert (rdata == 32'(f_ctrl));
       if (!ren || !f_mapped) assert (rdata == '0);
     end
