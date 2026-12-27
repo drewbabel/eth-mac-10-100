@@ -142,8 +142,10 @@ module eth_mac_regs #(
       cover (speed_100 && loopback);
       cover (rx_enable && !loopback && !speed_100);
       cover ($past(rx_enable && hrst_n) && !rx_enable);
+      cover (rx_trigger_enable && !rx_enable && !loopback && !speed_100);
+      cover ($past(rx_trigger_enable && hrst_n) && !rx_trigger_enable);
       cover ($past(wen) && $past(addr) == '0 && !$past(strobe[0]) && $past(hrst_n) && speed_100);
-      cover (ren && (addr == '0) && rdata == 32'd7);
+      cover (ren && (addr == '0) && rdata == 32'd15);
     end
   end
 
@@ -165,7 +167,7 @@ module eth_mac_regs #(
 
   // Receive starts off
   always_ff @(posedge hclk) begin
-    if (f_past_valid && !$past(hrst_n)) assert (!rx_enable);
+    if (f_past_valid && !$past(hrst_n)) assert (!rx_enable && !rx_trigger_enable);
   end
 
   // Register reads
