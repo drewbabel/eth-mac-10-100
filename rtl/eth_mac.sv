@@ -90,6 +90,7 @@ module eth_mac #(
   logic reg_speed_100;
   logic reg_loopback;
   logic reg_rx_enable;
+  logic rx_trigger_enable;
   logic speed_100;
   logic loopback;
   logic rx_enable;
@@ -118,6 +119,7 @@ module eth_mac #(
       .speed_100(reg_speed_100),
       .loopback(reg_loopback),
       .rx_enable(reg_rx_enable),
+      .rx_trigger_enable(rx_trigger_enable),
       .tx_fits(tx_fits && tx_open),
       .tx_idle(tx_idle),
       .rx_avail(rx_avail),
