@@ -25,6 +25,7 @@ module mm_to_stream_tb ();
   logic wr_en;
   logic [31:0] wr_data;
   logic wr_last;
+  logic frame_open;
   logic set_tx_err;
   logic wr_bad;
   logic set_tx_ovf;
@@ -37,6 +38,7 @@ module mm_to_stream_tb ();
   logic exp_bad = 0;
   logic exp_ovf = 0;
   int exp_ovf_cnt = 0;
+  int exp_words_left = 0;
 
   logic exp_en_q = 0;
   logic [31:0] exp_data_q = '0;
@@ -64,6 +66,7 @@ module mm_to_stream_tb ();
       .wr_en(wr_en),
       .wr_data(wr_data),
       .wr_last(wr_last),
+      .frame_open(frame_open),
       .set_tx_err(set_tx_err),
       .wr_bad(wr_bad),
       .set_tx_ovf(set_tx_ovf)
@@ -82,6 +85,7 @@ module mm_to_stream_tb ();
       .wr_len('0),
       .full(fifo_full),
       .tx_fits(tx_fits),
+      .tx_drained(),
       .rd_clk(hclk),
       .rd_rst_n(hrst_n),
       .rd_en(fifo_rd_en),
@@ -291,7 +295,15 @@ module mm_to_stream_tb ();
     do_verdict();
   end
 
+  // Words owed by software
+  always @(posedge hclk) begin
+    if (!hrst_n) exp_words_left = 0;
+    else if (write_tx_len) exp_words_left = (wdata <= 32'(MaxLenBytes)) ? len_to_words(wdata) : 0;
+    else if (write_tx_data && exp_words_left > 0) exp_words_left--;
+  end
+
   always @(negedge hclk) begin
+    check("frame_open", 32'(frame_open), 32'(exp_words_left > 0));
     check("wr_en", 32'(wr_en), 32'(exp_en_q || exp_bad));
     check("set_tx_err", 32'(set_tx_err), 32'(exp_err));
     check("wr_bad", 32'(wr_bad), 32'(exp_bad));
