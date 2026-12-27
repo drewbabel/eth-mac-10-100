@@ -123,6 +123,12 @@ module eth_mac_bench #(
   localparam int GapPairs = 48;
   localparam int HoldPolls = 12;
   localparam int NumRandomResets = 24;
+  localparam int PreambleClks = 32;
+  localparam int FirstWordClks = 80;
+  localparam int FrameClks = 440;
+  localparam int ClkStep = 5;
+  localparam int NumChanges = 20;
+  localparam int NumRandomFrames = 40;
   localparam logic [31:0] CrcPoly = 32'hEDB8_8320;  // Reflected
 
   localparam logic [31:0] CtrlAddr = 32'h00;
@@ -278,9 +284,9 @@ module eth_mac_bench #(
 
   task automatic write_ctrl();
     logic [31:0] data;
-    write_reg(CtrlAddr, 32'({LOOPBACK, speed_100}));
+    write_reg(CtrlAddr, 32'({1'b1, LOOPBACK, speed_100}));
     read_reg(CtrlAddr, data);
-    check("ctrl readback", data, 32'({LOOPBACK, speed_100}));
+    check("ctrl readback", data, 32'({1'b1, LOOPBACK, speed_100}));
     repeat (4) @(posedge clk);
   endtask  // Automatic
 
@@ -404,8 +410,8 @@ module eth_mac_bench #(
     repeat (SettleClks) @(posedge clk);
     @(posedge hclk);
     div = new_div;
-    write_reg(CtrlAddr, {30'($urandom), loop_on, new_div == 1});
-    check_reg("mode", CtrlAddr, 32'({loop_on, new_div == 1}));
+    write_reg(CtrlAddr, {29'($urandom), 1'b1, loop_on, new_div == 1});
+    check_reg("mode", CtrlAddr, 32'({1'b1, loop_on, new_div == 1}));
     repeat (4) @(posedge clk);
     @(posedge hclk);
   endtask  // Automatic
@@ -513,7 +519,7 @@ module eth_mac_bench #(
       if (!writable(near)) write_reg(near, 32'(2));
       near = ClearAddr ^ (32'd1 << b);
       if (!writable(near)) write_reg(near, 32'(3));
-      check_reg("ctrl kept", CtrlAddr, 32'(1));
+      check_reg("ctrl kept", CtrlAddr, 32'(5));
       check_reg("flags kept", FlagsAddr, 32'(1));
       check_reg("status kept", StatusAddr, 32'(3));
     end
@@ -524,7 +530,7 @@ module eth_mac_bench #(
       drive_bus(1'b0, 1'b0, 32'(4 * s), 32'(2), 4'hF);
       if (!s[0]) drive_bus(1'b1, 1'b0, CtrlAddr, 32'(2), 4'(s));
       if (!s[0]) drive_bus(1'b1, 1'b0, ClearAddr, 32'(3), 4'(s));
-      check_reg("ctrl strobes", CtrlAddr, 32'(1));
+      check_reg("ctrl strobes", CtrlAddr, 32'(5));
       check_reg("flags strobes", FlagsAddr, 32'(1));
     end
     drive_bus(1'b0, 1'b0, ClearAddr, 32'(3), 4'hF);
@@ -533,8 +539,8 @@ module eth_mac_bench #(
     check_reg("other flag", FlagsAddr, 32'(1));
     drive_bus(1'b1, 1'b0, ClearAddr, 32'(1), 4'h1);
     check_reg("low strobe", FlagsAddr, 32'(0));
-    for (int v = 3; v >= 0; v--) begin
-      drive_bus(1'b1, 1'b0, CtrlAddr, {30'($urandom), 2'(v)}, 4'h1);
+    for (int v = 7; v >= 0; v--) begin
+      drive_bus(1'b1, 1'b0, CtrlAddr, {29'($urandom), 3'(v)}, 4'h1);
       check_reg("ctrl values", CtrlAddr, 32'(v));
     end
 
@@ -768,7 +774,13 @@ module eth_mac_bench #(
     clear_flags();
     send_burst(34, 60);
     wait_line();
-    read_burst(34, 60);
+    check_reg("receive off after reset", StatusAddr, 32'(1));
+    write_reg(CtrlAddr, 32'(4));
+    repeat (4) @(posedge clk);
+    @(posedge hclk);
+    send_burst(35, 60);
+    wait_line();
+    read_burst(35, 60);
     check_quiet(32'(0));
   endtask  // Automatic
 
@@ -806,12 +818,85 @@ module eth_mac_bench #(
     peer_on = 1'b0;
   endtask  // Automatic
 
+  task automatic set_receive(input logic receive_on);
+    write_reg(CtrlAddr, 32'({receive_on, 2'b01}));
+  endtask  // Automatic
+
+  // Change while receiving
+  task automatic test_receive_change(input logic receive_on, input int wait_clks);
+    logic [31:0] status;
+    set_receive(!receive_on);
+    fork
+      peer_frame(60, 100);
+      begin
+        repeat (wait_clks) @(posedge clk);
+        @(posedge hclk);
+        set_receive(receive_on);
+      end
+    join
+    @(posedge hclk);
+    read_reg(StatusAddr, status);
+    if (wait_clks <= PreambleClks) check("early change", 32'(status[1]), 32'(receive_on));
+    if (wait_clks >= FirstWordClks) check("late change", 32'(status[1]), 32'(!receive_on));
+    if (status[1]) read_burst(60, 100);
+    check_reg("whole or nothing", StatusAddr, 32'(1));
+    peer_frame(61, 64);
+    @(posedge hclk);
+    if (receive_on) read_burst(61, 64);
+    check_reg("next frame", StatusAddr, 32'(1));
+  endtask  // Automatic
+
+  // Many changes each frame
+  task automatic test_receive_random();
+    logic [31:0] status;
+    fork
+      peer_frame(62, 300);
+      repeat (NumChanges) begin
+        repeat (int'(4'($urandom))) @(posedge hclk);
+        set_receive(1'($urandom));
+      end
+    join
+    @(posedge hclk);
+    read_reg(StatusAddr, status);
+    if (status[1]) read_burst(62, 300);
+    check_reg("whole or nothing", StatusAddr, 32'(1));
+  endtask  // Automatic
+
+  task automatic test_receive_enable();
+    set_mode(1'b0, 1);
+
+    // Between frames
+    for (int i = 0; i < 6; i++) begin
+      set_receive(i[0]);
+      for (int k = 0; k < 2; k++) peer_frame(63 + k, 64 + i);
+      @(posedge hclk);
+      for (int k = 0; k < 2; k++) if (i[0]) read_burst(63 + k, 64 + i);
+      check_reg("receive between frames", StatusAddr, 32'(1));
+    end
+
+    for (int c = 0; c <= FrameClks; c += ClkStep) begin
+      test_receive_change(1'b0, c);
+      test_receive_change(1'b1, c);
+    end
+    repeat (NumRandomFrames) test_receive_random();
+
+    // Waiting frame survives
+    set_receive(1'b1);
+    peer_frame(65, 90);
+    @(posedge hclk);
+    set_receive(1'b0);
+    peer_frame(66, 90);
+    @(posedge hclk);
+    read_burst(65, 90);
+    check_quiet(32'(0));
+  endtask  // Automatic
+
   // Bus answers in reset
   task automatic check_hold(input logic [31:0] exp_flags);
     logic [31:0] ctrl;
     @(posedge hclk);
     repeat (HoldPolls) begin
-      ctrl = 32'(2'($urandom));
+      ctrl = 32'(3'($urandom));
       check_reg("status in reset", StatusAddr, 32'(0));
       check_reg("data in reset", RxDataAddr, 32'(0));
       write_reg(CtrlAddr, ctrl);
@@ -824,7 +909,7 @@ module eth_mac_bench #(
     write_reg(TxDataAddr, 32'(7));
     check_reg("word in reset", FlagsAddr, 32'(1));
     clear_flags();
-    write_reg(CtrlAddr, 32'(1));
+    write_reg(CtrlAddr, 32'(5));
     reset_rounds++;
   endtask  // Automatic
 
@@ -834,7 +919,7 @@ module eth_mac_bench #(
     div = 1;
     wait_status(0, 1'b1);
     check_reg("empty after reset", StatusAddr, 32'(1));
-    write_reg(CtrlAddr, 32'(1));
+    write_reg(CtrlAddr, 32'(5));
     repeat (4) @(posedge clk);
     @(posedge hclk);
     send_burst(tag, len);
@@ -853,7 +938,7 @@ module eth_mac_bench #(
   // Received frame stays unread
   task automatic fill_before_reset(input int tag, input logic sending);
     div = 1;
-    write_reg(CtrlAddr, 32'(1));
+    write_reg(CtrlAddr, 32'(5));
     wait_status(0, 1'b1);
     send_burst(tag, 80);
     wait_line();
@@ -931,7 +1016,7 @@ module eth_mac_bench #(
     @(posedge clk);
     #1 rst_n = 1'b1;
     @(posedge hclk);
-    check_reg("ctrl kept", CtrlAddr, 32'(1));
+    check_reg("ctrl kept", CtrlAddr, 32'(5));
   endtask  // Automatic
 
   task automatic do_host_reset();
@@ -1039,6 +1124,7 @@ module eth_mac_bench #(
       test_send_errors();
       test_overflow();
       test_skip();
+      test_receive_enable();
       test_bursts(1'b0, 1);
       test_bursts(1'b1, 10);
       test_bursts(1'b0, 10);
