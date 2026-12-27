@@ -8,8 +8,9 @@ module eth_mac_tb ();
   localparam int WireNumOut = 2024;
   localparam int NumLineClks = 301552;
   localparam int MinLineChecks = 2 * NumLineClks;
-  localparam int MinDirectedChecks = 207_000;
-  localparam int MinResetChecks = 200_000;
+  localparam int MinDirectedChecks = 2_000_000;
+  localparam int MinIdleChecks = 390_000;
+  localparam int MinResetChecks = 350_000;
   localparam int MinResetRounds = 49;
   localparam int TimeoutClks = 2_000_000;
 
@@ -19,6 +20,7 @@ module eth_mac_tb ();
   int reset_checks;
   int reset_rounds;
   int errors;
+  int all_errors;
   int max_errors;
 
   eth_mac_bench #(
@@ -49,9 +51,27 @@ module eth_mac_tb ();
       .EXPECT_FILE("tb/eth_mac_expect_wire.hex")
   ) cold_bench ();
 
+  // Bus faster than line
+  eth_mac_bench #(
+      .LOOPBACK (1'b0),
+      .IDLE_ONLY(1'b1),
+      .HCLK_HALF(2)
+  ) fast_bench ();
+
+  // Bus slower than line
+  eth_mac_bench #(
+      .LOOPBACK (1'b0),
+      .IDLE_ONLY(1'b1),
+      .HCLK_HALF(23)
+  ) slow_bench ();
+
+  assign all_errors = loop_bench.errors + wire_bench.errors + cold_bench.errors +
+      fast_bench.errors + slow_bench.errors;
+
   task automatic do_verdict();
     checks = loop_bench.checks + wire_bench.checks + cold_bench.checks;
-    errors = loop_bench.errors + wire_bench.errors + cold_bench.errors;
+    checks += fast_bench.checks + slow_bench.checks;
+    errors = all_errors;
     line_checks = loop_bench.line_checks + wire_bench.line_checks;
     directed_checks = wire_bench.directed_checks;
     reset_checks = cold_bench.reset_checks;
@@ -62,6 +82,9 @@ module eth_mac_tb ();
     end else if (reset_checks < MinResetChecks || reset_rounds < MinResetRounds) begin
       $fatal(1, "TB UNDER-RAN: %0d reset checks and %0d rounds, expected at least %0d and %0d",
              reset_checks, reset_rounds, MinResetChecks, MinResetRounds);
+    end else if (fast_bench.checks < MinIdleChecks || slow_bench.checks < MinIdleChecks) begin
+      $fatal(1, "TB UNDER-RAN: %0d fast and %0d slow checks, expected at least %0d each",
+             fast_bench.checks, slow_bench.checks, MinIdleChecks);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -74,6 +97,7 @@ module eth_mac_tb ();
     $dumpfile("tb.vcd");
     $dumpvars(0, eth_mac_tb);
     wait (loop_bench.done && wire_bench.done && cold_bench.done);
+    wait (fast_bench.done && slow_bench.done);
     do_verdict();
   end
 
@@ -85,9 +109,8 @@ module eth_mac_tb ();
 
   initial begin
     if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
-      wait (loop_bench.errors + wire_bench.errors + cold_bench.errors >= max_errors);
-      $fatal(1, "TB STOPPED: %0d mismatches",
-             loop_bench.errors + wire_bench.errors + cold_bench.errors);
+      wait (all_errors >= max_errors);
+      $fatal(1, "TB STOPPED: %0d mismatches", all_errors);
     end
   end
 
@@ -97,6 +120,8 @@ module eth_mac_bench #(
     parameter logic LOOPBACK = 1'b1,
     parameter int FIFO_DEPTH = 2048,
     parameter logic COLD_START = 1'b0,
+    parameter logic IDLE_ONLY = 1'b0,
+    parameter int HCLK_HALF = 7,
     parameter int NUM_FRAMES = 1,
     parameter int NUM_WORDS = 1,
     parameter int NUM_OUT = 1,
@@ -114,7 +139,7 @@ module eth_mac_bench #(
   localparam int LongPauseClks = 2000;
   localparam int ReaderClks = 40;
   localparam int QuietClks = 1000;
-  localparam int MaxPolls = 20_000;
+  localparam int MaxPolls = 50_000;
   localparam int NumResets = 8;
   localparam int PairsPerByte = 4;
   localparam int PadToBytes = 60;
@@ -129,6 +154,9 @@ module eth_mac_bench #(
   localparam int ClkStep = 5;
   localparam int NumChanges = 20;
   localparam int NumRandomFrames = 40;
+  localparam int IdleWaitClks = 20;  // Both crossings done
+  localparam int NumHandovers = 40;
+  localparam int NumSlowHandovers = 10;
   localparam logic [31:0] CrcPoly = 32'hEDB8_8320;  // Reflected
 
   localparam logic [31:0] CtrlAddr = 32'h00;
@@ -175,7 +203,15 @@ module eth_mac_bench #(
   logic tx_more = 1'b0;
   logic [31:0] lane_mask;
 
-  logic auto_read = !COLD_START;
+  int words_due = 0;
+  int frames_due = 0;
+  int quiet_clks = 0;
+  int handovers = 0;
+  logic last_written = 1'b0;
+  logic frame_lost = 1'b0;
+  logic tx_busy = 1'b0;
+
+  logic auto_read = !COLD_START && !IDLE_ONLY;
   logic clk_run = !COLD_START;
   logic hclk_run = 1'b1;
   logic step_clk = 1'b0;
@@ -200,7 +236,7 @@ module eth_mac_bench #(
   logic ren_mid;
 
   always #5 if (clk_run) clk = ~clk;
-  always #7 if (hclk_run) hclk = ~hclk;
+  always #(HCLK_HALF) if (hclk_run) hclk = ~hclk;
 
   eth_mac #(
       .FIFO_DEPTH(FIFO_DEPTH)
@@ -312,7 +348,7 @@ module eth_mac_bench #(
     read_reg(FlagsAddr, data);
     check("flags", data, 32'(0));
     read_reg(StatusAddr, data);
-    check("status", data, 32'(1));
+    check("status", data, 32'(5));
   endtask  // Automatic
 
   // Length then words
@@ -493,7 +529,7 @@ module eth_mac_bench #(
     @(posedge hclk);
     check("no frame sent", 32'({line_seen, line_frame != frame_was}), 32'(0));
     check_reg("flags quiet", FlagsAddr, exp_flags);
-    check_reg("status quiet", StatusAddr, 32'(1));
+    check_reg("status quiet", StatusAddr, 32'(5));
   endtask  // Automatic
 
   // One address bit off
@@ -521,7 +557,7 @@ module eth_mac_bench #(
       if (!writable(near)) write_reg(near, 32'(3));
       check_reg("ctrl kept", CtrlAddr, 32'(5));
       check_reg("flags kept", FlagsAddr, 32'(1));
-      check_reg("status kept", StatusAddr, 32'(3));
+      check_reg("status kept", StatusAddr, 32'(7));
     end
     write_reg(RxDataAddr, 32'(0));
 
@@ -664,7 +700,7 @@ module eth_mac_bench #(
     read_words(40, len, 0, words_read);
     skip_frame(len, words_read);
     read_burst(41, next_len);
-    check_reg("both frames gone", StatusAddr, 32'(1));
+    check_reg("both frames gone", StatusAddr, 32'(5));
   endtask  // Automatic
 
   // No frame being read
@@ -677,7 +713,7 @@ module eth_mac_bench #(
       read_burst(42 + i, 61 + i);
     end
     repeat (3) write_reg(RxSkipAddr, 32'(1));
-    check_reg("no frame to skip", StatusAddr, 32'(1));
+    check_reg("no frame to skip", StatusAddr, 32'(5));
     send_burst(45, 64);
     wait_line();
     read_burst(45, 64);
@@ -726,7 +762,7 @@ module eth_mac_bench #(
         begin
           repeat (int'(7'($urandom))) @(posedge hclk);
           skip_frame(400, 5);
-          check_reg("no frame after skip", StatusAddr, 32'(1));
+          check_reg("no frame after skip", StatusAddr, 32'(5));
           check_reg("no word after skip", RxDataAddr, 32'(0));
         end
       join
@@ -774,7 +810,7 @@ module eth_mac_bench #(
     clear_flags();
     send_burst(34, 60);
     wait_line();
-    check_reg("receive off after reset", StatusAddr, 32'(1));
+    check_reg("receive off after reset", StatusAddr, 32'(5));
     write_reg(CtrlAddr, 32'(4));
     repeat (4) @(posedge clk);
     @(posedge hclk);
@@ -839,11 +875,11 @@ module eth_mac_bench #(
     if (wait_clks <= PreambleClks) check("early change", 32'(status[1]), 32'(receive_on));
     if (wait_clks >= FirstWordClks) check("late change", 32'(status[1]), 32'(!receive_on));
     if (status[1]) read_burst(60, 100);
-    check_reg("whole or nothing", StatusAddr, 32'(1));
+    check_reg("whole or nothing", StatusAddr, 32'(5));
     peer_frame(61, 64);
     @(posedge hclk);
     if (receive_on) read_burst(61, 64);
-    check_reg("next frame", StatusAddr, 32'(1));
+    check_reg("next frame", StatusAddr, 32'(5));
   endtask  // Automatic
 
   // Many changes each frame
@@ -859,7 +895,7 @@ module eth_mac_bench #(
     @(posedge hclk);
     read_reg(StatusAddr, status);
     if (status[1]) read_burst(62, 300);
-    check_reg("whole or nothing", StatusAddr, 32'(1));
+    check_reg("whole or nothing", StatusAddr, 32'(5));
   endtask  // Automatic
 
   task automatic test_receive_enable();
@@ -871,7 +907,7 @@ module eth_mac_bench #(
       for (int k = 0; k < 2; k++) peer_frame(63 + k, 64 + i);
       @(posedge hclk);
       for (int k = 0; k < 2; k++) if (i[0]) read_burst(63 + k, 64 + i);
-      check_reg("receive between frames", StatusAddr, 32'(1));
+      check_reg("receive between frames", StatusAddr, 32'(5));
     end
 
     for (int c = 0; c <= FrameClks; c += ClkStep) begin
@@ -888,6 +924,111 @@ module eth_mac_bench #(
     peer_frame(66, 90);
     @(posedge hclk);
     read_burst(65, 90);
+    check_quiet(32'(0));
+  endtask  // Automatic
+
+  // Status between every write
+  task automatic test_idle_writes(input int len);
+    check_reg("idle before frame", StatusAddr, 32'(5));
+    len_queue.push_back(len);
+    write_reg(TxLenAddr, 32'(len));
+    check_reg("busy after length", StatusAddr, 32'(1));
+    for (int k = 0; k < (len + 3) / 4; k++) begin
+      write_reg(TxDataAddr, test_word(70, k));
+      check_reg("busy after word", StatusAddr, 32'(1));
+    end
+    wait_status(2, 1'b1);
+    check("idle after wire", 32'({line_seen, len_queue.size() != 0}), 32'(0));
+  endtask  // Automatic
+
+  // Frames just after idle
+  task automatic test_idle_frames(input int num_rounds);
+    for (int i = 0; i < num_rounds; i++) begin
+      repeat (int'(3'($urandom))) @(posedge clk);
+      @(posedge hclk);
+      repeat (1 + i % 4) send_burst(71, 1 + int'(3'($urandom)));
+      check_reg("busy after frames", StatusAddr, 32'(1));
+      wait_status(2, 1'b1);
+      check("every frame left", 32'({line_seen, len_queue.size() != 0}), 32'(0));
+    end
+  endtask  // Automatic
+
+  // Dropped before sending
+  task automatic test_idle_drops();
+    write_reg(TxLenAddr, 32'(0));
+    check_reg("idle after zero length", StatusAddr, 32'(5));
+    write_reg(TxLenAddr, 32'(MaxLenBytes + 1));
+    check_reg("idle after long length", StatusAddr, 32'(5));
+    write_reg(TxDataAddr, 32'(1));
+    check_reg("idle after extra word", StatusAddr, 32'(5));
+
+    for (int n = 0; n < 12; n += 3) begin
+      write_burst(72, 100, n);
+      check_reg("busy while open", StatusAddr, 32'(1));
+      repeat (QuietClks) @(posedge clk);
+      @(posedge hclk);
+      check_reg("busy until dropped", StatusAddr, 32'(1));
+      write_reg(TxLenAddr, 32'(0));
+      wait_status(2, 1'b1);
+      check_reg("idle after drop", StatusAddr, 32'(5));
+    end
+
+    write_burst(72, 100, 5);
+    send_burst(73, 40);
+    check_reg("busy after cut", StatusAddr, 32'(1));
+    wait_status(2, 1'b1);
+    check("cut frame left", 32'({line_seen, len_queue.size() != 0}), 32'(0));
+    clear_flags();
+  endtask  // Automatic
+
+  // Second frame overflows
+  task automatic test_idle_overflow();
+    int num_words = MaxLenBytes / 4;
+    send_burst(74, 4 * num_words);
+    write_burst(75, 4 * num_words, num_words - 10);
+    check_reg("no room for frame", FlagsAddr, 32'(2));
+    wait_line();
+    check_reg("busy until last word", StatusAddr, 32'(1));
+    repeat (10) write_reg(TxDataAddr, 32'(3));
+    wait_status(2, 1'b1);
+    check_reg("idle after overflow", StatusAddr, 32'(5));
+    clear_flags();
+  endtask  // Automatic
+
+  // Reset while sending
+  task automatic test_idle_reset(input logic host);
+    send_burst(76, 400);
+    write_burst(77, 100, 10);
+    repeat (100 + int'(8'($urandom))) @(posedge clk);
+    check("sending before reset", 32'(phy_tx_en), 32'(1));
+    @(posedge hclk);
+    #1 if (host) hrst_n = 1'b0;
+    else rst_n = 1'b0;
+    repeat (QuietClks) @(posedge clk);
+    @(posedge hclk);
+    check_reg("not idle in reset", StatusAddr, 32'(0));
+    #1 hrst_n = 1'b1;
+    rst_n = 1'b1;
+    wait_status(2, 1'b1);
+    write_reg(CtrlAddr, 32'(1));
+    repeat (4) @(posedge clk);
+    @(posedge hclk);
+    check_reg("idle after reset", StatusAddr, 32'(5));
+    test_idle_writes(7);
+  endtask  // Automatic
+
+  task automatic test_tx_idle(input int new_div, input int num_rounds);
+    int handovers_was = handovers;
+    set_mode(1'b0, new_div);
+    write_reg(CtrlAddr, 32'(new_div == 1));
+    for (int len = 1; len <= 9; len++) test_idle_writes(len);
+    test_idle_frames(num_rounds);
+    test_idle_drops();
+    check("handovers seen", 32'(handovers - handovers_was >= num_rounds), 32'(1));
+    if (new_div == 1) begin
+      test_idle_overflow();
+      for (int i = 0; i < 4; i++) test_idle_reset(i[0]);
+    end
     check_quiet(32'(0));
   endtask  // Automatic
 
@@ -918,7 +1059,8 @@ module eth_mac_bench #(
     int len = 1 + int'(7'($urandom));
     div = 1;
     wait_status(0, 1'b1);
-    check_reg("empty after reset", StatusAddr, 32'(1));
+    wait_status(2, 1'b1);
+    check_reg("empty after reset", StatusAddr, 32'(5));
     write_reg(CtrlAddr, 32'(5));
     repeat (4) @(posedge clk);
     @(posedge hclk);
@@ -931,7 +1073,7 @@ module eth_mac_bench #(
     @(posedge hclk);
     wait_status(1, 1'b1);
     read_burst(tag + 2, PadToBytes + len);
-    check_reg("no more frames", StatusAddr, 32'(1));
+    check_reg("no more frames", StatusAddr, 32'(5));
     reset_rounds++;
   endtask  // Automatic
 
@@ -952,7 +1094,7 @@ module eth_mac_bench #(
       check("sending before reset", 32'(phy_tx_en), 32'(1));
       @(posedge hclk);
     end
-    check_reg("frame before reset", StatusAddr, 32'(3));
+    check_reg("frame before reset", StatusAddr, sending ? 32'(3) : 32'(7));
   endtask  // Automatic
 
   // Old frames stay gone
@@ -1096,14 +1238,18 @@ module eth_mac_bench #(
   endtask  // Automatic
 
   initial begin
-    $readmemh("tb/eth_mac_words.hex", word_mem);
-    $readmemh("tb/eth_mac_frames.hex", frame_mem);
-    $readmemh(EXPECT_FILE, expect_mem);
+    if (!IDLE_ONLY) begin
+      $readmemh("tb/eth_mac_words.hex", word_mem);
+      $readmemh("tb/eth_mac_frames.hex", frame_mem);
+      $readmemh(EXPECT_FILE, expect_mem);
+    end
     word_offset[0] = 0;
     for (int f = 1; f < NUM_FRAMES; f++) begin
       word_offset[f] = word_offset[f-1] + int'(frame_mem[f-1][15:0]);
     end
-    if (!COLD_START) begin
+    if (IDLE_ONLY) begin
+      do_reset();
+    end else if (!COLD_START) begin
       do_reset();
       write_ctrl();
 
@@ -1120,6 +1266,10 @@ module eth_mac_bench #(
     directed_checks = -checks;
     repeat (ReaderClks) @(posedge hclk);
     if (!LOOPBACK && !COLD_START) begin
+      test_tx_idle(10, NumSlowHandovers);
+      test_tx_idle(1, NumHandovers);
+    end
+    if (!LOOPBACK && !COLD_START && !IDLE_ONLY) begin
       test_decode();
       test_send_errors();
       test_overflow();
@@ -1144,6 +1294,8 @@ module eth_mac_bench #(
       for (int i = 0; i < 4; i++) test_stopped_clock(i[0], i[1]);
       for (int i = 0; i < 8; i++) test_one_side(i[0], i[1], i[2]);
       test_random_resets();
+    end
+    if (COLD_START || IDLE_ONLY) begin
       clk_run  = 1'b0;
       hclk_run = 1'b0;
     end
@@ -1178,6 +1330,41 @@ module eth_mac_bench #(
   always @(posedge clk) begin
     if (tx_more) check("tx back to back", 32'(dut.tx_word_valid), 32'(1));
     tx_more <= !cut && dut.tx_word_valid && dut.tx_word_ready && !dut.tx_empty;
+  end
+
+  // Frames not yet sent
+  always @(posedge hclk) begin
+    if (!dut.host_rst_n) begin
+      words_due = 0;
+      frames_due = line_frame;
+      last_written = 1'b0;
+      frame_lost = 1'b0;
+      quiet_clks = 0;
+    end else begin
+      if (dut.set_tx_ovf) frame_lost = 1'b1;
+      if (last_written && !frame_lost) frames_due++;
+      last_written = 1'b0;
+      tx_busy = words_due != 0 || frames_due != line_frame || phy_tx_en;
+      quiet_clks = tx_busy ? 0 : quiet_clks + 1;
+      if (dut.tx_idle) check("idle with nothing owed", 32'(tx_busy), 32'(0));
+      if (quiet_clks >= IdleWaitClks) check("idle in time", 32'(dut.tx_idle), 32'(1));
+      if (frames_due != line_frame && dut.tx_drained) begin
+        check("line busy once drained", 32'(dut.line_tx_idle_sync), 32'(0));
+        handovers++;
+      end
+      if (wen && (&strobe) && addr == TxLenAddr) begin
+        words_due  = (wdata <= 32'(MaxLenBytes)) ? (int'(wdata) + 3) / 4 : 0;
+        frame_lost = 1'b0;
+      end else if (wen && (&strobe) && addr == TxDataAddr && words_due != 0) begin
+        words_due--;
+        last_written = (words_due == 0);
+      end
+    end
+  end
+
+  // Idle falls first
+  always @(posedge clk) begin
+    if (dut.line_tx_idle) check("no word while idle", 32'(dut.tx_word_valid), 32'(0));
   end
 
   // Reset cuts the line
@@ -1228,7 +1415,7 @@ module eth_mac_bench #(
 
   // Read settled before negedge
   always @(posedge hclk) begin
-    #6 ren_early = ren;
+    #(HCLK_HALF - 1) ren_early = ren;
   end
 
   always @(posedge clk) begin
