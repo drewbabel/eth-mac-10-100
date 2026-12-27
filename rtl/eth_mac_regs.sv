@@ -20,6 +20,7 @@ module eth_mac_regs #(
 
     input wire tx_fits,
     input wire rx_avail,
+    input wire rx_mid_frame,
     input wire [31:0] rx_data,
 
     input wire set_tx_err,
@@ -27,7 +28,8 @@ module eth_mac_regs #(
 
     output logic write_tx_len,
     output logic write_tx_data,
-    output logic read_rx_data
+    output logic read_rx_data,
+    output logic skip_rx_frame
 );
 
   localparam logic [ADDR_WIDTH-1:0] CtrlAddr = '0;
@@ -37,6 +39,7 @@ module eth_mac_regs #(
   localparam logic [ADDR_WIDTH-1:0] TxLenAddr = ADDR_WIDTH'('h14);
   localparam logic [ADDR_WIDTH-1:0] TxDataAddr = ADDR_WIDTH'('h18);
   localparam logic [ADDR_WIDTH-1:0] RxDataAddr = ADDR_WIDTH'('h1C);
+  localparam logic [ADDR_WIDTH-1:0] RxSkipAddr = ADDR_WIDTH'('h20);
   localparam int CtrlBits = 2;
   localparam int FlagBits = 2;
 
@@ -73,6 +76,7 @@ module eth_mac_regs #(
   assign write_tx_len  = wen && (addr == TxLenAddr) && (&strobe);
   assign write_tx_data = wen && (addr == TxDataAddr) && (&strobe);
   assign read_rx_data  = ren && (addr == RxDataAddr) && rx_avail;
+  assign skip_rx_frame = wen && (addr == RxSkipAddr) && strobe[0] && rx_mid_frame;
 
   always_comb begin
     rdata = '0;

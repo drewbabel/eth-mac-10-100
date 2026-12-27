@@ -69,8 +69,15 @@ module eth_mac #(
   logic rx_empty;
   logic rx_rd_en;
   logic [31:0] rx_rd_data;
+  logic rx_rd_last;
+  logic rx_rd_valid;
   logic rx_avail;
+  logic rx_mid_frame;
   logic read_rx_data;
+  logic skip_rx_frame;
+  logic drop_rx_word;
+  logic take_rx_word;
+  logic rx_skipping;
 
   logic reg_speed_100;
   logic reg_loopback;
@@ -102,12 +109,14 @@ module eth_mac #(
       .loopback(reg_loopback),
       .tx_fits(tx_fits && tx_open),
       .rx_avail(rx_avail),
+      .rx_mid_frame(rx_mid_frame),
       .rx_data(rx_rd_data),
       .set_tx_err(set_tx_err),
       .set_tx_ovf(set_tx_ovf),
       .write_tx_len(write_tx_len),
       .write_tx_data(write_tx_data),
-      .read_rx_data(read_rx_data)
+      .read_rx_data(read_rx_data),
+      .skip_rx_frame(skip_rx_frame)
   );
 
   synchronizer #(
@@ -238,20 +247,35 @@ module eth_mac #(
       .rd_rst_n(host_rst_n),
       .rd_en(rx_rd_en),
       .rd_data(rx_rd_data),
-      .rd_last(),
+      .rd_last(rx_rd_last),
       .empty(rx_empty)
   );
 
   // Read ahead
-  assign rx_rd_en = !rx_empty && (!rx_avail || read_rx_data);
+  assign rx_rd_en = !rx_empty && (!rx_rd_valid || take_rx_word);
 
   always_ff @(posedge hclk) begin
     if (!host_rst_n) begin
-      rx_avail <= 1'b0;
+      rx_rd_valid <= 1'b0;
     end else if (rx_rd_en) begin
-      rx_avail <= 1'b1;
-    end else if (read_rx_data) begin
-      rx_avail <= 1'b0;
+      rx_rd_valid <= 1'b1;
+    end else if (take_rx_word) begin
+      rx_rd_valid <= 1'b0;
+    end
+  end
+
+  // One word per clock
+  assign drop_rx_word = skip_rx_frame || rx_skipping;
+  assign take_rx_word = read_rx_data || drop_rx_word;
+  assign rx_avail = rx_rd_valid && !rx_skipping;
+
+  always_ff @(posedge hclk) begin
+    if (!host_rst_n) begin
+      rx_mid_frame <= 1'b0;
+      rx_skipping  <= 1'b0;
+    end else if (take_rx_word) begin
+      rx_mid_frame <= !rx_rd_last;
+      rx_skipping  <= drop_rx_word && !rx_rd_last;
     end
   end
 
