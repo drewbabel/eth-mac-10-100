@@ -225,8 +225,9 @@ module rmii_phy_if #(
       (f_kidx == 6'd32) ? 32'hC704DD7B :
       32'h00000000;
 
-  function automatic [1:0] f_pts(input [2:0] st, input [1:0] pr, input [3:0] bc, input [7:0] db,
-                                 input [31:0] cr);
+  function automatic logic [1:0] f_pts(input logic [2:0] st, input logic [1:0] pr,
+                                       input logic [3:0] bc, input logic [7:0] db,
+                                       input logic [31:0] cr);
     reg [31:0] s;
     integer i;
     for (i = 0; i < 32; i = i + 1) s[i] = ~cr[31-i];
@@ -239,15 +240,15 @@ module rmii_phy_if #(
     endcase
   endfunction
 
-  function automatic f_send(input [2:0] st);
+  function automatic logic f_send(input logic [2:0] st);
     f_send = (st == SPre) || (st == SStart) || (st == SData) || (st == SPad) || (st == SCrc);
   endfunction
 
-  function automatic [1:0] f_sat1(input [1:0] x);
+  function automatic logic [1:0] f_sat1(input logic [1:0] x);
     f_sat1 = (x == 2'd3) ? 2'd3 : x + 2'd1;
   endfunction
 
-  function automatic [3:0] f_body(input [2:0] nd);
+  function automatic logic [3:0] f_body(input logic [2:0] nd);
     f_body = (nd < 3'd3) ? 4'd3 : {1'b0, nd};
   endfunction
 
