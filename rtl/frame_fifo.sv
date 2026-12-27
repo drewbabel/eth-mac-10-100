@@ -17,6 +17,7 @@ module frame_fifo #(
     input  wire  [     10:0] wr_len,
     output logic             full,
     output logic             tx_fits,
+    output logic             tx_drained,
 
     // Read
     input wire rd_clk,
@@ -98,6 +99,9 @@ module frame_fifo #(
 
   // +1 for length
   assign tx_fits = (DEPTH - 32'(wr_fill_cnt) >= MaxDataWords + 1);
+
+  // Every word read out
+  assign tx_drained = (wr_fill_cnt == LenStep);
 
   always_comb begin
     mem_wr_en = write_word || write_frame_len;
