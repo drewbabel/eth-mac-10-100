@@ -15,16 +15,18 @@ module rmii_tx #(
     output logic [31:0] f_crc_out,
     output logic [15:0] f_low_cnt,
     output logic f_tick_seen,
-    output logic f_no_frame,
     output logic [15:0] f_state_ticks,
 `endif
+
     input wire clk,
     input wire rst_n,
     input wire tick,
+
     input wire tx_valid,
     output logic tx_ready,
     input wire [7:0] tx_data,
     input wire tx_last,
+
     output logic phy_tx_en,
     output logic [1:0] phy_txd
 );
@@ -96,7 +98,7 @@ module rmii_tx #(
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      state <= IDLE;
+      state <= GAP;
       data_last <= 1'b0;
       underrun <= 1'b0;
       phy_tx_en <= 1'b0;
@@ -201,13 +203,11 @@ module rmii_tx #(
 
   logic f_past_valid = 1'b0;
   logic f_tick_q = 1'b0;
-  logic f_after_reset = 1'b1;
   logic [15:0] f_low = '0;
   logic [15:0] f_ticks = '0;
 
   assign f_low_cnt = f_low;
   assign f_tick_seen = f_tick_q;
-  assign f_no_frame = f_after_reset;
   assign f_state_ticks = f_ticks;
 
   initial assume (!rst_n);
@@ -216,14 +216,9 @@ module rmii_tx #(
     f_past_valid <= 1'b1;
     f_tick_q <= tick;
 
-    if (!rst_n) begin
-      f_low <= '0;
-      f_after_reset <= 1'b1;
-    end else begin
-      if (f_tick_q && phy_tx_en) f_low <= '0;
-      else if (f_tick_q && f_low != 16'hFFFF) f_low <= f_low + 1'b1;
-      if (phy_tx_en) f_after_reset <= 1'b0;
-    end
+    if (!rst_n) f_low <= '0;
+    else if (f_tick_q && phy_tx_en) f_low <= '0;
+    else if (f_tick_q && f_low != 16'hFFFF) f_low <= f_low + 1'b1;
 
     if (!rst_n) f_ticks <= '0;
     else if (tick) f_ticks <= (next_state != state) ? '0 : f_ticks + 1'b1;
@@ -246,13 +241,13 @@ module rmii_tx #(
     if (f_past_valid && $past(rst_n)) begin
       if (!$past(tick)) assert (phy_tx_en == $past(phy_tx_en) && phy_txd == $past(phy_txd));
       if ($fell(phy_tx_en)) assert ($past(state) == GAP);
-      if ($rose(phy_tx_en) && !f_after_reset) assert (f_low >= 16'(GapTicks));
+      if ($rose(phy_tx_en)) assert (f_low >= 16'(GapTicks));
     end
 
     if (f_past_valid && $past(rst_n) && rst_n) begin
       cover ($fell(phy_tx_en) && underrun);
       cover ($fell(phy_tx_en) && !underrun);
-      cover ($rose(phy_tx_en) && !f_after_reset && f_low == 16'(GapTicks + 1));
+      cover ($rose(phy_tx_en) && f_low == 16'(GapTicks + 1));
     end
   end
 `endif

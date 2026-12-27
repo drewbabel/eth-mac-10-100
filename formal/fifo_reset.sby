@@ -1,0 +1,21 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 30
+multiclock on
+
+[engines]
+prove: smtbmc z3
+prove: abc pdr
+cover: smtbmc yices
+
+[script]
+read -formal fifo_reset.sv
+prep -top fifo_reset
+
+[files]
+rtl/fifo_reset.sv

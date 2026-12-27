@@ -4,6 +4,7 @@ import zlib
 
 SEED = 1
 NUM_RANDOM = 12
+NUM_LIMIT = 8
 TB = "tb/rmii_rx_tb.sv"
 POLY = 0x04C11DB7
 MASK = 0xFFFFFFFF
@@ -11,6 +12,11 @@ RESIDUE = 0xC704DD7B
 TAG = (0x81, 0x00)
 TYPE_BYTE = 12
 HOLD_BYTES = 5
+IRREGULAR = 0
+ONE_CLOCK = 128
+SFD = (1, 1, 1, 3)
+SFD_AT = 2 + 4 * 7
+SPEED_GAP = 12
 
 
 def tb_param(tb, name):
@@ -36,45 +42,109 @@ def fcs_bits(bits):
     return [(sent >> (31 - k)) & 1 for k in range(32)]
 
 
+def fcs_flips(remainder):
+    basis = {}
+    for k in range(32):
+        reg = POLY
+        for _ in range(31 - k):
+            reg = (reg << 1 ^ (POLY if reg >> 31 else 0)) & MASK
+        flips = 1 << k
+        while reg and reg.bit_length() in basis:
+            have = basis[reg.bit_length()]
+            reg, flips = reg ^ have[0], flips ^ have[1]
+        basis[reg.bit_length()] = (reg, flips)
+    flips = 0
+    while remainder:
+        have = basis[remainder.bit_length()]
+        remainder, flips = remainder ^ have[0], flips ^ have[1]
+    return [k for k in range(32) if flips >> k & 1]
+
+
+def has_sfd(dibits):
+    return any(tuple(dibits[i : i + 4]) == SFD for i in range(len(dibits)))
+
+
+def quiet_dibits(rng, n):
+    dibits = []
+    while len(dibits) < n:
+        dibits.append(rng.randrange(4))
+        if has_sfd(dibits[-4:]):
+            dibits.pop()
+    return dibits
+
+
 def make_frame(rng, n, div, **kw):
     data = bytearray(rng.randrange(256) for _ in range(n))
+    if kw.get("low_pairs"):
+        data = bytearray(b | 0x11 for b in data)
     if kw.get("tag") and n > TYPE_BYTE + 1:
-        data[TYPE_BYTE], data[TYPE_BYTE + 1] = TAG
+        at = TYPE_BYTE + kw.get("tag_shift", 0)
+        data[at], data[at + 1] = TAG
+        if "tag_flip" in kw:
+            data[at + kw["tag_flip"] // 8] ^= 1 << kw["tag_flip"] % 8
+    if "tag_at" in kw:
+        at, tries = kw["tag_at"], 0
+        data[at : at + 2] = TAG[: max(0, n - at)]
+        free = min(at, 3)
+        while (data + zlib.crc32(data).to_bytes(4, "little"))[at : at + 2] != bytes(TAG):
+            tries += 1
+            data[:free] = tries.to_bytes(free, "little")
+    while "last" in kw and zlib.crc32(data) >> 24 != kw["last"]:
+        data[0] = rng.randrange(256)
+        data[1] = rng.randrange(256)
     bits = byte_bits(data)
     if kw.get("nibble_inside"):
         bits += [rng.randrange(2) for _ in range(4)]
-    bits += fcs_bits(bits)
+    if not kw.get("raw"):
+        bits += fcs_bits(bits)
+    for k in fcs_flips(kw.get("remainder", 0)):
+        bits[k - 32] ^= 1
     if kw.get("nibble_after"):
         bits += [rng.randrange(2) for _ in range(4)]
+    bits += [rng.randrange(2) for _ in range(2 * kw.get("dribble", 0))]
+    for d in kw.get("tail", ()):
+        bits += [d & 1, d >> 1]
     if kw.get("corrupt"):
         bits[rng.randrange(len(bits))] ^= 1
 
     pins = [(1, 0)] * kw.get("lead", 2)
+    assert not has_sfd(kw.get("junk", ()))
+    pins += [(1, d) for d in kw.get("junk", ())]
     pins += [(1, 1)] * (4 * kw.get("preamble", 7))
     if kw.get("no_body"):
         bits = []
     else:
-        pins += [(1, 1), (1, 1), (1, 1), (1, 3)]
+        pins += [(1, d) for d in kw.get("sfd", SFD)]
     dibits = [bits[i] | bits[i + 1] << 1 for i in range(0, len(bits), 2)]
     toggles = kw.get("toggles", 0)
     for i, d in enumerate(dibits):
-        in_toggle = i // 2 >= len(dibits) // 2 - toggles
+        in_toggle = toggles and i // 2 >= len(dibits) // 2 - toggles
         pins.append((0 if in_toggle and i % 2 == 0 else 1, d))
-    pins += [(0, 0)] * kw.get("gap", 24)
+    pins += [(0, d) for d in kw.get("idle", [0] * kw.get("gap", 24))]
 
     return {
         "div": div,
-        "phase": rng.randrange(div),
+        "phase": rng.randrange(max(div, 1)),
         "pins": pins,
         "bits": bits,
         "rst_at": kw.get("rst_at", 0),
+        "rst_len": 0,
     }
+
+
+def reset_frame(rng, n, div, rst_at, rst_len, **kw):
+    frame = make_frame(rng, n, div, **kw)
+    if rst_at + rst_len > SFD_AT:
+        while has_sfd([d for _, d in frame["pins"][rst_at + rst_len % ONE_CLOCK :]]):
+            frame = make_frame(rng, n, div, **kw)
+        frame["bits"] = []
+    return {**frame, "rst_at": rst_at, "rst_len": rst_len}
 
 
 def expected(frame, min_bytes, max_bytes, max_tagged):
     bits = frame["bits"]
     full = len(bits) // 8
-    if frame["rst_at"] or full < HOLD_BYTES:
+    if (frame["rst_at"] and not frame["rst_len"]) or full < HOLD_BYTES:
         return []
     got = [sum(bits[8 * j + i] << i for i in range(8)) for j in range(full)]
     tagged = full > TYPE_BYTE + 1 and tuple(got[TYPE_BYTE : TYPE_BYTE + 2]) == TAG
@@ -126,7 +196,161 @@ def make_frames(rng):
             }
             plan.append((n, kw))
         frames += [make_frame(rng, n, div, **kw) for n, kw in plan]
+
+        # Speed changes while idle
+        pins = frames[-1]["pins"]
+        while any(crs for crs, _ in pins[-SPEED_GAP:]):
+            pins.append((0, 0))
     return frames
+
+
+def edge_lengths(lo, hi, tagged):
+    if hi <= TYPE_BYTE:
+        return list(range(41))
+    counter = 1 << (tagged + 1).bit_length()
+    lengths = {*range(23), counter + lo, counter + hi}
+    for limit in (lo - 1, lo, hi, hi + 1, tagged, tagged + 1):
+        lengths |= {limit} | {limit ^ 1 << k for k in range(counter.bit_length() - 1)}
+    return sorted(lengths)
+
+
+def make_edge_frames(rng, lo, hi, tagged):
+    small = hi <= TYPE_BYTE
+    frames = []
+
+    def add(n, div=1, **kw):
+        if frames and frames[-1]["div"] != div:
+            frames[-1]["pins"] += [(0, 0)] * 24
+        toggles = 0 if kw.get("dribble", 0) % 2 else rng.randint(0, 4)
+        idle = [rng.randrange(4) for _ in range(rng.randint(2, 12))]
+        kw = {"toggles": toggles, **({} if "gap" in kw else {"idle": idle}), **kw}
+        if n < 4:
+            frames.append(make_frame(rng, n, div, raw=True, **kw))
+        else:
+            frames.append(make_frame(rng, n - 4, div, **kw))
+
+    # Every length limit
+    for n in edge_lengths(lo, hi, tagged):
+        for tag in (False, True) if n > hi else (rng.random() < 0.5,):
+            add(n, tag=tag, dribble=rng.randint(0, 3))
+    for n in range(HOLD_BYTES, 23 if small else 0):
+        add(20, tag=True)
+        add(n)
+    if small:
+        add(TYPE_BYTE + 4, tag_at=TYPE_BYTE)
+        for at in range(tagged - 1):
+            add(tagged, tag_at=at)
+        add(20, 10, tag=True)
+        add(tagged)
+    for n in range(8):
+        for dribble in range(4):
+            add(n, dribble=dribble)
+
+    # Wrong checksum remainder
+    for div, dribbles in ((1, range(4)), (IRREGULAR, (0, 3))):
+        for dribble in dribbles:
+            for k in range(32) if div else rng.sample(range(32), 4):
+                add(lo, div, remainder=1 << k, dribble=dribble)
+                if k % 8 == 0:
+                    add(lo, div, dribble=dribble)
+
+    # Wrong tag bytes
+    for k in range(0 if small else 16):
+        add(tagged, tag=True, tag_flip=k)
+    for shift in () if small else (-1, 1):
+        add(tagged, tag=True, tag_shift=shift)
+
+    # Wrong start byte
+    for k in range(8):
+        junk = list(SFD)
+        junk[k // 2] ^= 1 << k % 2
+        junk = [1] * 8 + [0] + junk
+        add(lo, junk=junk)
+        add(8, junk=junk + [0] + quiet_dibits(rng, 40), preamble=0, no_body=True)
+    for n in (1, 7, 60):
+        add(0, junk=[2] * n, preamble=0, no_body=True)
+        add(0, junk=quiet_dibits(rng, 4 * n), preamble=0, no_body=True)
+        add(lo, junk=quiet_dibits(rng, 4 * n))
+
+    # Idle data ignored
+    for div in (1, 3, IRREGULAR):
+        for n in (lo, hi, 5, 0, lo) if div == 1 else (lo, 0):
+            add(n, div, idle=quiet_dibits(rng, 20) + [0, *SFD], dribble=3)
+            add(lo, div, lead=0)
+        ends = [
+            {"n": 0, "no_body": True, "preamble": 5},
+            {"n": lo, "tail": (1, 1, 1), "toggles": 0},
+            {"n": max(lo, 8), "last": 0x55, "toggles": 0},
+            {"n": max(lo, 8), "last": 0x55, "toggles": 3},
+        ]
+        idles = [[0, 3], [*SFD, 0, 3], [3, 3], [1, 1, 1, 0, 0, 1], [0, 3, 0]]
+        for k, end in enumerate(ends):
+            for idle in idles if div == 1 else idles[k % 2 :: 4]:
+                add(div=div, idle=idle, **end)
+                add(lo, div, lead=rng.randint(1, 3), tag=rng.random() < 0.5)
+                add(div=div, idle=idle, **end)
+                junk = [1] * 31 + [2] + quiet_dibits(rng, 40)
+                add(0, div, junk=junk, preamble=0, no_body=True)
+
+    # Reset inside frame
+    for div in (1, 3, IRREGULAR):
+        add(lo, div, gap=24)
+        n = max(lo, 24)
+        end = 2 + 4 * 8 + 4 * n
+        plan = [(5, 1), (12, 6), (35, 3), (57, 1), (78, 2), (99, 5)]
+        plan += [(k, 1) for k in (*range(30, 42), *range(end, end + 8))]
+        if div != 1:
+            plan = plan[:12]
+        if div == IRREGULAR:
+            plan += [(k, ONE_CLOCK) for k in (34, 34, 34, 35, 60, 61)]
+        for rst_at, rst_len in plan:
+            frames.append(reset_frame(rng, n - 4, div, rst_at, rst_len, corrupt=rst_at >= end))
+            add(lo, div, gap=24)
+
+    # Irregular ticks
+    for n in (lo, lo - 1, hi, hi + 1, tagged, tagged + 1)[: 6 if small else 2]:
+        add(n, IRREGULAR, tag=n > hi, dribble=rng.randint(0, 3))
+    for n in (hi, hi + 1) * (6 if small else 2):
+        add(n, IRREGULAR)
+    for k in range(12):
+        add(lo, IRREGULAR, dribble=k % 3 + 1, remainder=k // 3 % 2)
+    for _ in range(NUM_RANDOM):
+        add(rng.randint(1, min(hi, 200)), IRREGULAR, corrupt=rng.random() < 0.3)
+    add(lo, IRREGULAR, gap=24)
+    return frames
+
+
+def make_start_frames(rng, lo):
+    frames = []
+    for div in (1, 3, IRREGULAR):
+        # Idle before start byte
+        for idle in range(4):
+            for size in range(1, 5):
+                for lead in (0, 1):
+                    frames.append(make_frame(rng, lo - 4, div, idle=[0, idle]))
+                    kw = {"preamble": 0, "lead": lead, "sfd": SFD[-size:]}
+                    frame = make_frame(rng, 6, div, **kw)
+                    if size < 4:
+                        while has_sfd([d for _, d in frame["pins"]]):
+                            frame = make_frame(rng, 6, div, **kw)
+                        frame["bits"] = []
+                    frames.append(frame)
+
+        # Reset near start byte
+        for rst_at in range(SFD_AT - 6, SFD_AT + 14):
+            for rst_len in (1, rng.randint(2, 6)):
+                frames.append(reset_frame(rng, 8, div, rst_at, rst_len))
+                frames.append(make_frame(rng, lo - 4, div))
+    return frames
+
+
+def make_limit_frames(rng, hi):
+    return [make_frame(rng, n - 4, IRREGULAR) for n in (hi, hi + 1) * NUM_LIMIT]
+
+
+def make_toggle_frames(rng, lo):
+    kw = {"toggles": 2 * lo, "low_pairs": True}
+    return [make_frame(rng, lo - 4, div, **kw) for div in (1, 10, IRREGULAR)]
 
 
 def main():
@@ -138,30 +362,37 @@ def main():
     assert byte_bits(body) == byte_bits(check) + fcs_bits(byte_bits(check))
     assert crc_reg(byte_bits(body)) == RESIDUE
 
-    frames = make_frames(rng)
-    with (
-        open("tb/rmii_rx_frames.hex", "w") as frame_file,
-        open("tb/rmii_rx_pins.hex", "w") as pin_file,
-    ):
-        for f in frames:
-            fields = (f["div"], f["phase"], len(f["pins"]), f["rst_at"])
-            frame_file.write("{:02x}{:02x}{:04x}{:04x}\n".format(*fields))
-            pin_file.writelines(f"{crs << 2 | d:x}\n" for crs, d in f["pins"])
-
-    sizes = (
-        ("NumFrames", len(frames)),
-        ("NumPins", sum(len(f["pins"]) for f in frames)),
-    )
-    for prefix, suffix in (("", ""), ("Alt", "_alt")):
+    shared = make_frames(rng)
+    sizes = ()
+    for prefix, suffix in (("", ""), ("Alt", "_alt"), ("Small", "_small"), ("Phy", "_phy")):
         limits = [
             tb_param(tb, f"{prefix}{name}")
             for name in ("MinFrameBytes", "MaxFrameBytes", "MaxTaggedFrameBytes")
         ]
+        frames = make_edge_frames(rng, *limits)
+        if limits[1] > TYPE_BYTE:
+            frames = shared + frames
+        late = random.Random(SEED)
+        frames += make_start_frames(late, limits[0])
+        frames += make_limit_frames(late, limits[1])
+        frames += make_toggle_frames(random.Random(SEED), limits[0])
         outs = [o for f in frames for o in expected(f, *limits)]
-        with open(f"tb/rmii_rx_expect{suffix}.hex", "w") as expect_file:
+        with (
+            open(f"tb/rmii_rx_frames{suffix}.hex", "w") as frame_file,
+            open(f"tb/rmii_rx_pins{suffix}.hex", "w") as pin_file,
+            open(f"tb/rmii_rx_expect{suffix}.hex", "w") as expect_file,
+        ):
+            for f in frames:
+                fields = (f["rst_len"], f["div"], f["phase"], len(f["pins"]), f["rst_at"])
+                frame_file.write("{:02x}{:02x}{:02x}{:04x}{:04x}\n".format(*fields))
+                pin_file.writelines(f"{crs << 2 | d:x}\n" for crs, d in f["pins"])
             for b, last, bad in outs:
                 expect_file.write(f"{bad << 1 | last:x}{b:02x}\n")
-        sizes += ((f"{prefix}NumOut", len(outs)),)
+        sizes += (
+            (f"{prefix}NumFrames", len(frames)),
+            (f"{prefix}NumPins", sum(len(f["pins"]) for f in frames)),
+            (f"{prefix}NumOut", len(outs)),
+        )
 
     for name, value in sizes:
         if tb_param(tb, name) != value:

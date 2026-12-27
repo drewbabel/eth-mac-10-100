@@ -16,14 +16,35 @@ module eth_mac_regs #(
     output logic request_stall,
 
     output logic speed_100,
-    output logic loopback
+    output logic loopback,
+
+    input wire tx_fits,
+    input wire rx_avail,
+    input wire [31:0] rx_data,
+
+    input wire set_tx_err,
+    input wire set_tx_ovf,
+
+    output logic write_tx_len,
+    output logic write_tx_data,
+    output logic read_rx_data
 );
 
   localparam logic [ADDR_WIDTH-1:0] CtrlAddr = '0;
+  localparam logic [ADDR_WIDTH-1:0] StatusAddr = ADDR_WIDTH'('h04);
+  localparam logic [ADDR_WIDTH-1:0] FlagsAddr = ADDR_WIDTH'('h08);
+  localparam logic [ADDR_WIDTH-1:0] ClearAddr = ADDR_WIDTH'('h10);
+  localparam logic [ADDR_WIDTH-1:0] TxLenAddr = ADDR_WIDTH'('h14);
+  localparam logic [ADDR_WIDTH-1:0] TxDataAddr = ADDR_WIDTH'('h18);
+  localparam logic [ADDR_WIDTH-1:0] RxDataAddr = ADDR_WIDTH'('h1C);
   localparam int CtrlBits = 2;
+  localparam int FlagBits = 2;
 
   logic [CtrlBits-1:0] ctrl_q;
   logic ctrl_hit;
+  logic [FlagBits-1:0] flags_q;
+  logic [FlagBits-1:0] flags_set;
+  logic [FlagBits-1:0] flags_clear;
 
   assign ctrl_hit = (addr == CtrlAddr);
 
@@ -38,13 +59,41 @@ module eth_mac_regs #(
   assign speed_100 = ctrl_q[0];
   assign loopback = ctrl_q[1];
 
-  assign rdata = (ren && ctrl_hit) ? 32'(ctrl_q) : '0;
+  assign flags_set = {set_tx_ovf, set_tx_err};
+  assign flags_clear = (wen && (addr == ClearAddr) && strobe[0]) ? wdata[FlagBits-1:0] : '0;
+
+  always_ff @(posedge hclk) begin
+    if (!hrst_n) begin
+      flags_q <= '0;
+    end else begin
+      flags_q <= (flags_q & ~flags_clear) | flags_set;
+    end
+  end
+
+  assign write_tx_len  = wen && (addr == TxLenAddr) && (&strobe);
+  assign write_tx_data = wen && (addr == TxDataAddr) && (&strobe);
+  assign read_rx_data  = ren && (addr == RxDataAddr) && rx_avail;
+
+  always_comb begin
+    rdata = '0;
+    if (ren) begin
+      case (addr)
+        CtrlAddr: rdata = 32'(ctrl_q);
+        StatusAddr: rdata = 32'({rx_avail, tx_fits});
+        FlagsAddr: rdata = 32'(flags_q);
+        RxDataAddr: rdata = rx_avail ? rx_data : '0;
+        default: rdata = '0;
+      endcase
+    end
+  end
+
   assign error = 1'b0;
   assign request_stall = 1'b0;
 
 `ifdef FORMAL
   logic f_past_valid = 1'b0;
   logic [CtrlBits-1:0] f_ctrl;
+  logic f_mapped;
 
   always_ff @(posedge hclk) f_past_valid <= 1'b1;
 
@@ -61,9 +110,18 @@ module eth_mac_regs #(
   end
 
   always_comb begin
+    case (addr)
+      CtrlAddr, StatusAddr, FlagsAddr, ClearAddr, TxLenAddr, TxDataAddr, RxDataAddr:
+      f_mapped = 1'b1;
+      default: f_mapped = 1'b0;
+    endcase
+  end
+
+  always_comb begin
     if (f_past_valid) begin
       assert ({loopback, speed_100} == f_ctrl);
-      assert (rdata == ((ren && (addr == '0)) ? 32'(f_ctrl) : 32'b0));
+      if (ren && (addr == '0)) assert (rdata == 32'(f_ctrl));
+      if (!ren || !f_mapped) assert (rdata == '0);
     end
     assert (!error);
     assert (!request_stall);
@@ -74,6 +132,81 @@ module eth_mac_regs #(
       cover (speed_100 && loopback);
       cover ($past(wen) && $past(addr) == '0 && !$past(strobe[0]) && $past(hrst_n) && speed_100);
       cover (ren && (addr == '0) && rdata == 32'd3);
+    end
+  end
+
+  logic f_err;
+  logic f_ovf;
+  logic f_clear;
+
+  assign f_clear = wen && strobe[0] && (addr == ADDR_WIDTH'('h10));
+
+  // Set beats clear
+  always_ff @(posedge hclk) begin
+    if (!hrst_n) f_err <= 1'b0;
+    else if (set_tx_err) f_err <= 1'b1;
+    else if (f_clear && wdata[0]) f_err <= 1'b0;
+    if (!hrst_n) f_ovf <= 1'b0;
+    else if (set_tx_ovf) f_ovf <= 1'b1;
+    else if (f_clear && wdata[1]) f_ovf <= 1'b0;
+  end
+
+  // Register reads
+  always_comb begin
+    if (f_past_valid && hrst_n && ren) begin
+      if (addr == ADDR_WIDTH'('h04)) assert (rdata == {30'b0, rx_avail, tx_fits});
+      if (addr == ADDR_WIDTH'('h08)) assert (rdata == {30'b0, f_ovf, f_err});
+      if (addr == ADDR_WIDTH'('h10)) assert (rdata == '0);
+      if (addr == ADDR_WIDTH'('h14)) assert (rdata == '0);
+      if (addr == ADDR_WIDTH'('h18)) assert (rdata == '0);
+      if ((addr == ADDR_WIDTH'('h1C)) && rx_avail) assert (rdata == rx_data);
+      if ((addr == ADDR_WIDTH'('h1C)) && !rx_avail) assert (rdata == '0);
+    end
+  end
+
+  // Buffer strobes
+  always_comb begin
+    if (hrst_n) begin
+      if (wen && (addr == ADDR_WIDTH'('h14)) && (strobe == 4'hF)) begin
+        assert (write_tx_len);
+      end else begin
+        assert (!write_tx_len);
+      end
+      if (wen && (addr == ADDR_WIDTH'('h18)) && (strobe == 4'hF)) begin
+        assert (write_tx_data);
+      end else begin
+        assert (!write_tx_data);
+      end
+      if (ren && (addr == ADDR_WIDTH'('h1C)) && rx_avail) begin
+        assert (read_rx_data);
+      end else begin
+        assert (!read_rx_data);
+      end
+    end
+  end
+
+  // Induction help
+  always_comb begin
+    if (f_past_valid) assert (flags_q == {f_ovf, f_err});
+  end
+
+  always_ff @(posedge hclk) begin
+    if (f_past_valid && hrst_n && $past(hrst_n)) begin
+      cover ($past(f_clear && wdata[0] && set_tx_err) && f_err);
+      cover ($past(f_clear && wdata[1] && set_tx_ovf) && f_ovf);
+      cover ($past(f_err && f_ovf && f_clear) && !f_err && f_ovf);
+      cover ($past(f_err && f_ovf && f_clear) && f_err && !f_ovf);
+      cover (ren && (addr == ADDR_WIDTH'('h04)) && rx_avail && tx_fits);
+      cover (ren && (addr == ADDR_WIDTH'('h08)) && f_err && f_ovf);
+      cover (ren && (addr == ADDR_WIDTH'('h10)) && f_err && f_ovf);
+      cover (ren && (addr == ADDR_WIDTH'('h14)) && f_err && f_ovf);
+      cover (ren && (addr == ADDR_WIDTH'('h18)) && f_err && f_ovf);
+      cover (ren && (addr == ADDR_WIDTH'('h1C)) && rx_avail && (&rx_data));
+      cover (ren && (addr == ADDR_WIDTH'('h1C)) && !rx_avail && (&rx_data));
+      cover (write_tx_len);
+      cover (write_tx_data);
+      cover (read_rx_data);
+      cover (wen && (&strobe) && (addr == ~ADDR_WIDTH'('h0B)) && !write_tx_len);
     end
   end
 `endif

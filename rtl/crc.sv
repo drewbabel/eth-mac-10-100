@@ -8,6 +8,7 @@ module crc #(
 ) (
     input wire clk,
     input wire rst_n,
+
     input wire init,
     input wire en,
     input wire [DIN_W-1:0] din,

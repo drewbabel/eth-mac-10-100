@@ -2,16 +2,59 @@
 
 module tick_gen_tb ();
 
-  localparam int DIVISOR = 4;
+  localparam int Divisor = 4;
+  localparam int LineDivisor = 10;
+  localparam int MinChecks = 4500;
+
+  int checks;
+  int errors;
+  int max_errors;
+
+  tick_gen_bench #(.DIVISOR(Divisor)) std_bench ();
+
+  tick_gen_bench #(.DIVISOR(LineDivisor)) line_bench ();
+
+  task automatic do_verdict();
+    checks = std_bench.checks + line_bench.checks;
+    errors = std_bench.errors + line_bench.errors;
+    if (checks < MinChecks) begin
+      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, MinChecks);
+    end else if (errors == 0) begin
+      $display("PASS: %0d checks, %0d mismatches", checks, errors);
+    end else begin
+      $fatal(1, "FAIL: %0d mismatches, %0d checks", errors, checks);
+    end
+    $finish;
+  endtask  // Automatic
+
+  initial begin
+    $dumpfile("tb.vcd");
+    $dumpvars(0, tick_gen_tb);
+    wait (std_bench.done && line_bench.done);
+    do_verdict();
+  end
+
+  initial begin
+    if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
+      wait (std_bench.errors + line_bench.errors >= max_errors);
+      $fatal(1, "TB STOPPED: %0d mismatches", std_bench.errors + line_bench.errors);
+    end
+  end
+
+endmodule
+
+module tick_gen_bench #(
+    parameter int DIVISOR = 4
+) ();
 
   int   errors = 0;
-  int   max_errors = 0;
   int   checks = 0;
 
   logic clk = 0;
   logic rst_n;
   logic clr = 0;
   logic tick;
+  logic done = 1'b0;
 
   int   phase;  // Reference divisor phase: rst_n or clr clears it, else count and wrap
 
@@ -34,20 +77,11 @@ module tick_gen_tb ();
     #1 rst_n = 1'b1;
   endtask  // Automatic
 
-  task automatic do_verdict();
-    if (errors == 0) begin
-      $display("PASS: %0d checks, %0d mismatches", checks, errors);
-    end else begin
-      $fatal(1, "FAIL: %0d mismatches, %0d checks", errors, checks);
-    end
-    $finish;
-  endtask  // Automatic
-
   task automatic check(input logic got, input logic exp);
     checks++;
     if (got !== exp) begin
       errors++;
-      $error("t=%0t mismatch: got=%b, exp=%b", $time, got, exp);
+      $error("t=%0t %m mismatch: got=%b, exp=%b", $time, got, exp);
     end
   endtask  // Automatic
 
@@ -59,15 +93,6 @@ module tick_gen_tb ();
   endtask  // Automatic
 
   initial begin
-    if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
-      wait (errors >= max_errors);
-      $fatal(1, "TB STOPPED: %0d mismatches", errors);
-    end
-  end
-
-  initial begin
-    $dumpfile("tb.vcd");
-    $dumpvars(0, tick_gen_tb);
     do_reset();
 
     // Free-run
@@ -83,7 +108,16 @@ module tick_gen_tb ();
     pulse_clr();
     repeat (50) @(posedge clk);
 
-    do_verdict();
+    // Clear and reset everywhere
+    for (int i = 1; i <= 2 * DIVISOR; i++) begin
+      repeat (i) @(posedge clk);
+      pulse_clr();
+      repeat (2 * DIVISOR + i) @(posedge clk);
+      do_reset();
+    end
+    repeat (2 * DIVISOR) @(posedge clk);
+
+    done = 1'b1;
   end
 
   // Reference model
@@ -96,6 +130,12 @@ module tick_gen_tb ();
   always @(negedge clk) begin
     if (rst_n) check(tick, (phase == DIVISOR - 1));
   end
+
+  // Sampled where users sample
+  always @(posedge clk) begin
+    if (rst_n) check(tick, (phase == DIVISOR - 1));
+  end
+
 endmodule
 
 `default_nettype wire

@@ -6,9 +6,11 @@ module synchronizer #(
 `ifdef FORMAL
     output logic [WIDTH-1:0] mid,  // Stage-1 flop
 `endif
-    input logic clk,
-    input logic rst_n,
-    input logic [WIDTH-1:0] d,
+
+    input wire clk,
+    input wire rst_n,
+
+    input  wire  [WIDTH-1:0] d,
     output logic [WIDTH-1:0] q
 );
 

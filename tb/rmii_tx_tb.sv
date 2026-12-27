@@ -8,13 +8,26 @@ module rmii_tx_tb ();
   localparam int AltPreambleBytes = 10;
   localparam int AltPadToBytes = 30;
   localparam int AltGapBytes = 70;
-  localparam int NumFrames = 52;
-  localparam int NumBytes = 23365;
-  localparam int NumPairs = 97440;
-  localparam int AltNumPairs = 96624;
-  localparam int TimeoutClks = 2_000_000;
+  localparam int SmallPreambleBytes = 2;
+  localparam int SmallPadToBytes = 3;
+  localparam int SmallGapBytes = 2;
+  localparam int NumFrames = 195;
+  localparam int NumBytes = 23841;
+  localparam int NumPairs = 114836;
+  localparam int AltNumPairs = 103544;
+  localparam int SmallNumPairs = 91072;
+  localparam int NumSentPairs = 98148;
+  localparam int AltNumSentPairs = 90348;
+  localparam int SmallNumSentPairs = 81388;
+
+  // Frames without reset
+  localparam int MinChecks = NumSentPairs + AltNumSentPairs + SmallNumSentPairs;
+  localparam int MinFrames = 3 * NumFrames;
+  localparam int TimeoutClks = 800_000;
 
   int checks;
+  int pair_checks;
+  int frames;
   int errors;
   int max_errors;
 
@@ -40,11 +53,25 @@ module rmii_tx_tb ();
       .EXPECT_FILE("tb/rmii_tx_expect_alt.hex")
   ) alt_bench ();
 
+  rmii_tx_bench #(
+      .PREAMBLE_BYTES(SmallPreambleBytes),
+      .PAD_TO_BYTES(SmallPadToBytes),
+      .GAP_BYTES(SmallGapBytes),
+      .NUM_FRAMES(NumFrames),
+      .NUM_BYTES(NumBytes),
+      .NUM_PAIRS(SmallNumPairs),
+      .FRAMES_FILE("tb/rmii_tx_frames_small.hex"),
+      .EXPECT_FILE("tb/rmii_tx_expect_small.hex")
+  ) small_bench ();
+
   task automatic do_verdict();
-    checks = std_bench.checks + alt_bench.checks;
-    errors = std_bench.errors + alt_bench.errors;
-    if (checks < 2 * NumFrames) begin
-      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, 2 * NumFrames);
+    checks = std_bench.checks + alt_bench.checks + small_bench.checks;
+    errors = std_bench.errors + alt_bench.errors + small_bench.errors;
+    pair_checks = std_bench.pair_checks + alt_bench.pair_checks + small_bench.pair_checks;
+    frames = std_bench.mon_frame + alt_bench.mon_frame + small_bench.mon_frame;
+    if (pair_checks < MinChecks || frames < MinFrames) begin
+      $fatal(1, "TB UNDER-RAN: %0d pair checks and %0d frames, expected at least %0d and %0d",
+             pair_checks, frames, MinChecks, MinFrames);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -56,20 +83,21 @@ module rmii_tx_tb ();
   initial begin
     $dumpfile("tb.vcd");
     $dumpvars(0, rmii_tx_tb);
-    wait (std_bench.done && alt_bench.done);
+    wait (std_bench.done && alt_bench.done && small_bench.done);
     do_verdict();
   end
 
   initial begin
     repeat (TimeoutClks) @(posedge std_bench.clk);
-    $fatal(1, "TB TIMEOUT: %0d and %0d of %0d frames out", std_bench.mon_frame,
-           alt_bench.mon_frame, NumFrames);
+    $fatal(1, "TB TIMEOUT: %0d, %0d and %0d of %0d frames out", std_bench.mon_frame,
+           alt_bench.mon_frame, small_bench.mon_frame, NumFrames);
   end
 
   initial begin
     if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
-      wait (std_bench.errors + alt_bench.errors >= max_errors);
-      $fatal(1, "TB STOPPED: %0d mismatches", std_bench.errors + alt_bench.errors);
+      wait (std_bench.errors + alt_bench.errors + small_bench.errors >= max_errors);
+      $fatal(1, "TB STOPPED: %0d mismatches",
+             std_bench.errors + alt_bench.errors + small_bench.errors);
     end
   end
 
@@ -87,10 +115,13 @@ module rmii_tx_bench #(
 ) ();
 
   int checks = 0;
+  int pair_checks = 0;
   int errors = 0;
 
   localparam int PairsPerByte = 4;
-  localparam int StallTicks   = 20;
+  localparam int GapTicks = GAP_BYTES * PairsPerByte;
+  localparam int EndClks = 1000;
+  localparam int NeverTick = 32'h7FFF_FFFF;
 
   logic clk = 0;
   logic rst_n;
@@ -103,28 +134,36 @@ module rmii_tx_bench #(
   logic [1:0] phy_txd;
 
   logic [7:0] data_mem[NUM_BYTES];
-  logic [103:0] frame_mem[NUM_FRAMES];
+  logic [127:0] frame_mem[NUM_FRAMES];
   logic [1:0] expect_mem[NUM_PAIRS];
   int byte_offset[NUM_FRAMES];
   int pair_offset[NUM_FRAMES];
 
   int div = 1;
   int tick_cnt = 0;
+  int ticks = 0;
+  int rst_tick = NeverTick;
   int taken = 0;
-  logic tick_q = 1'b0;
-  logic aborting = 1'b0;
+  logic irregular_tick = 1'b0;
+  logic tick_q = 1'b1;
+  logic rst_q = 1'b1;
+  logic started = 1'b0;
   logic done = 1'b0;
 
+  int mon_next = 0;
   int mon_frame = 0;
   int mon_pair = 0;
   int mon_cnt = 0;
   int gap_ticks = 0;
+  int gap_taken = 0;
+  logic gap_idle = 1'b0;
   logic en_q = 1'b0;
-  logic after_abort = 1'b1;
+  logic [2:0] pins_q;
 
   always #5 clk = ~clk;
 
-  assign tick = (tick_cnt == div - 1);
+  // Div 0 ticks irregularly
+  assign tick = (div == 0) ? irregular_tick : (tick_cnt == div - 1);
 
   rmii_tx #(
       .PREAMBLE_BYTES(PREAMBLE_BYTES),
@@ -142,12 +181,18 @@ module rmii_tx_bench #(
       .phy_txd(phy_txd)
   );
 
-  task automatic do_reset();
-    rst_n = 1'b0;
+  task automatic do_idle();
     tx_valid = 1'b0;
-    tx_data = '0;
-    tx_last = 1'b0;
-    repeat (5) @(posedge clk);
+    tx_data = 8'($urandom);
+    tx_last = 1'($urandom);
+  endtask  // Automatic
+
+  task automatic do_reset(input int clks, input int next_frame);
+    mon_next = next_frame;
+    rst_tick = NeverTick;
+    #1 rst_n = 1'b0;
+    do_idle();
+    repeat (clks) @(posedge clk);
     #1 rst_n = 1'b1;
   endtask  // Automatic
 
@@ -161,29 +206,41 @@ module rmii_tx_bench #(
 
   task automatic send_frame(input int f);
     int t0 = taken;
-    int len = int'(frame_mem[f][79:64]);
-    int stall = int'(frame_mem[f][63:48]);
+    int gaps = int'(frame_mem[f][119:112]);
+    int len = int'(frame_mem[f][95:80]);
+    int stall = int'(frame_mem[f][79:64]);
     int rst_at = int'(frame_mem[f][47:32]);
-    div = int'(frame_mem[f][103:96]);
-    repeat (int'(frame_mem[f][95:80])) @(posedge clk);
+    int resume;
+    div = int'(frame_mem[f][127:120]);
+    repeat (int'(frame_mem[f][111:96])) @(posedge clk);
+    if (rst_at != 0) begin
+      wait (mon_frame == f);
+      rst_tick = ticks + rst_at;
+    end
     for (int i = 0; i < len; i++) begin
-      if (stall != 0 && i == stall) begin
-        #1 tx_valid = 1'b0;
-        repeat (StallTicks * div) @(posedge clk);
-      end
-      if (rst_at != 0 && i == rst_at) begin
-        aborting = 1'b1;
-        do_reset();
-        check("reset quiet", 32'(phy_tx_en), 32'd0);
-        return;
+      resume = ticks;
+      if (stall != 0 && i == stall) resume = ticks + int'(frame_mem[f][63:48]);
+      else if (i != 0) resume = ticks + int'(8'($urandom)) % (gaps + 1);
+      if (resume != ticks) begin
+        #1 do_idle();
+        wait (ticks >= resume || ticks >= rst_tick);
+        @(negedge clk);
+        if (!tick) @(posedge clk);
       end
       #1 tx_valid = 1'b1;
       tx_data = data_mem[byte_offset[f]+i];
       tx_last = (i == len - 1);
-      wait (taken == t0 + i + 1);
+      wait (taken == t0 + i + 1 || ticks >= rst_tick);
+      if (ticks >= rst_tick) begin
+        do_reset(1 + int'(2'($urandom)), f + 1);
+        return;
+      end
     end
-    #1 tx_valid = 1'b0;
-    tx_last = 1'b0;
+    #1 do_idle();
+    if (rst_at != 0) begin
+      wait (ticks >= rst_tick);
+      do_reset(1 + int'(2'($urandom)), f + 1);
+    end
   endtask  // Automatic
 
   initial begin
@@ -193,29 +250,61 @@ module rmii_tx_bench #(
     byte_offset[0] = 0;
     pair_offset[0] = 0;
     for (int f = 1; f < NUM_FRAMES; f++) begin
-      byte_offset[f] = byte_offset[f-1] + int'(frame_mem[f-1][79:64]);
+      byte_offset[f] = byte_offset[f-1] + int'(frame_mem[f-1][95:80]);
       pair_offset[f] = pair_offset[f-1] + int'(frame_mem[f-1][31:0]);
     end
-    do_reset();
+    do_reset(5, 0);
 
     for (int f = 0; f < NUM_FRAMES; f++) send_frame(f);
 
     wait (mon_frame == NUM_FRAMES);
+    repeat (EndClks) @(posedge clk);
+    check("frames", 32'(mon_frame), 32'(NUM_FRAMES));
     done = 1'b1;
   end
 
   always @(posedge clk) begin
     tick_cnt <= (tick_cnt >= div - 1) ? 0 : tick_cnt + 1;
-    tick_q   <= tick;
+    irregular_tick <= 1'($urandom);
+    tick_q <= tick;
+    if (tick) ticks <= ticks + 1;
     if (tx_valid && tx_ready) taken <= taken + 1;
   end
 
   always @(posedge clk) begin
-    if (tick_q) begin
+    started <= 1'b1;
+    rst_q   <= rst_n;
+    pins_q  <= {phy_tx_en, phy_txd};
+    if (started) begin
+      if (!rst_q) check("reset quiet", 32'({phy_tx_en, phy_txd}), 32'd0);
+      else if (!tick_q) check("pins hold", 32'({phy_tx_en, phy_txd}), 32'(pins_q));
+      else if (!phy_tx_en) check("idle txd", 32'(phy_txd), 32'd0);
+    end
+  end
+
+  always @(posedge clk) begin
+    if (!rst_n || phy_tx_en) begin
+      gap_taken <= 0;
+      gap_idle  <= 1'b0;
+    end else begin
+      if (tx_valid && tx_ready) gap_taken <= gap_taken + 1;
+      if (!tx_valid) gap_idle <= 1'b1;
+    end
+  end
+
+  always @(posedge clk) begin
+    if (!rst_q) begin
+      en_q <= 1'b0;
+      gap_ticks <= 0;
+      mon_frame <= mon_next;
+    end else if (tick_q) begin
       en_q <= phy_tx_en;
       if (phy_tx_en) begin
         if (!en_q) begin
-          if (!after_abort) check("gap", 32'(gap_ticks >= GAP_BYTES * PairsPerByte), 32'd1);
+          check("gap", 32'(gap_ticks >= GapTicks), 32'd1);
+          // Next frame waited
+          if (!gap_idle && gap_taken < GapTicks - PairsPerByte)
+            check("gap bytes", 32'(gap_ticks / PairsPerByte), 32'(GAP_BYTES));
           mon_pair <= pair_offset[mon_frame] + 1;
           mon_cnt  <= 1;
           check("pair", 32'(phy_txd), 32'(expect_mem[pair_offset[mon_frame]]));
@@ -227,10 +316,9 @@ module rmii_tx_bench #(
       end else begin
         gap_ticks <= en_q ? 1 : gap_ticks + 1;
         if (en_q) begin
-          if (aborting) aborting <= 1'b0;
-          else check("frame pairs", 32'(mon_cnt), frame_mem[mon_frame][31:0]);
-          after_abort <= aborting;
-          mon_frame   <= mon_frame + 1;
+          check("frame pairs", 32'(mon_cnt), frame_mem[mon_frame][31:0]);
+          if (frame_mem[mon_frame][47:32] == '0) pair_checks <= pair_checks + mon_cnt;
+          mon_frame <= mon_frame + 1;
         end
       end
     end
