@@ -44,12 +44,12 @@ module eth_mac_regs_tb ();
   logic request_stall;
   logic speed_100;
   logic loopback;
-  logic rx_enable;
-  logic rx_trigger_enable;
+  logic rx_en;
+  logic rx_trigger_en;
   logic tx_fits;
   logic tx_idle;
-  logic rx_avail;
-  logic rx_mid_frame;
+  logic rx_valid;
+  logic rx_in_frame;
   logic [31:0] rx_data;
   logic set_tx_err;
   logic set_tx_ovf;
@@ -77,12 +77,12 @@ module eth_mac_regs_tb ();
       .request_stall(request_stall),
       .speed_100(speed_100),
       .loopback(loopback),
-      .rx_enable(rx_enable),
-      .rx_trigger_enable(rx_trigger_enable),
+      .rx_en(rx_en),
+      .rx_trigger_en(rx_trigger_en),
       .tx_fits(tx_fits),
       .tx_idle(tx_idle),
-      .rx_avail(rx_avail),
-      .rx_mid_frame(rx_mid_frame),
+      .rx_valid(rx_valid),
+      .rx_in_frame(rx_in_frame),
       .rx_data(rx_data),
       .set_tx_err(set_tx_err),
       .set_tx_ovf(set_tx_ovf),
@@ -120,8 +120,8 @@ module eth_mac_regs_tb ();
     strobe = '0;
     tx_fits = 1'b0;
     tx_idle = 1'b0;
-    rx_avail = 1'b0;
-    rx_mid_frame = 1'b0;
+    rx_valid = 1'b0;
+    rx_in_frame = 1'b0;
     rx_data = '0;
     set_tx_err = 1'b0;
     set_tx_ovf = 1'b0;
@@ -147,8 +147,8 @@ module eth_mac_regs_tb ();
     #1;
     check("speed_100", 32'(speed_100), 32'(model[0]));
     check("loopback", 32'(loopback), 32'(model[1]));
-    check("rx_enable", 32'(rx_enable), 32'(model[2]));
-    check("rx_trigger_enable", 32'(rx_trigger_enable), 32'(model[3]));
+    check("rx_en", 32'(rx_en), 32'(model[2]));
+    check("rx_trigger_en", 32'(rx_trigger_en), 32'(model[3]));
   endtask  // Automatic
 
   task automatic drive_bus(input logic is_write, input logic is_read, input logic [31:0] a,
@@ -186,13 +186,13 @@ module eth_mac_regs_tb ();
   task automatic test_status();
     for (int i = 0; i < 8; i++) begin
       bus_idle();
-      {tx_idle, rx_avail, tx_fits} = 3'(i);
+      {tx_idle, rx_valid, tx_fits} = 3'(i);
       check_read("status", StatusAddr, 32'(i));
       bus_write(StatusAddr, ~32'(i), '1);
       check_read("status after write", StatusAddr, 32'(i));
     end
     bus_idle();
-    {tx_idle, rx_avail, tx_fits} = 3'b000;
+    {tx_idle, rx_valid, tx_fits} = 3'b000;
   endtask  // Automatic
 
   task automatic test_flags();
@@ -277,7 +277,7 @@ module eth_mac_regs_tb ();
   task automatic test_zero_reads();
     logic [31:0] addrs[6] = '{ClearAddr, TxLenAddr, TxDataAddr, RxSkipAddr, LaterAddr, PastAddr};
     pulse_flags(2'b11);
-    {tx_idle, rx_avail, tx_fits} = 3'b111;
+    {tx_idle, rx_valid, tx_fits} = 3'b111;
     rx_data = '1;
     for (int i = 0; i < 6; i++) begin
       check_read("zero read", addrs[i], 32'(0));
@@ -286,7 +286,7 @@ module eth_mac_regs_tb ();
     end
     bus_write(ClearAddr, '1, '1);
     bus_idle();
-    {tx_idle, rx_avail, tx_fits} = 3'b000;
+    {tx_idle, rx_valid, tx_fits} = 3'b000;
     rx_data = '0;
   endtask  // Automatic
 
@@ -294,7 +294,7 @@ module eth_mac_regs_tb ();
     for (int i = 0; i < NumReads; i++) begin
       bus_idle();
       rx_data  = $urandom | 32'(1);
-      rx_avail = 1'b1;
+      rx_valid = 1'b1;
       check_read("rx_data", RxDataAddr, rx_data);
       check("read_rx_data", 32'(read_rx_data), 32'(1));
       bus_write(RxDataAddr, '1, '1);
@@ -303,7 +303,7 @@ module eth_mac_regs_tb ();
       check_read("status with rx_data", StatusAddr, 32'(2));
       check("read_rx_data elsewhere", 32'(read_rx_data), 32'(0));
       bus_idle();
-      rx_avail = 1'b0;
+      rx_valid = 1'b0;
       check_read("rx_data with none", RxDataAddr, 32'(0));
       check("read_rx_data with none", 32'(read_rx_data), 32'(0));
     end
@@ -316,8 +316,8 @@ module eth_mac_regs_tb ();
       for (int a = 0; a <= int'(PastAddr); a += 4) begin
         for (int s = 0; s < 16; s++) begin
           bus_idle();
-          rx_mid_frame = 1'(v);
-          rx_avail = !rx_mid_frame;
+          rx_in_frame = 1'(v);
+          rx_valid = !rx_in_frame;
           bus_write(32'(a), $urandom, 4'(s));
           check("skip_rx_frame", 32'(skip_rx_frame), 32'(32'(a) == RxSkipAddr && s[0] && v == 1));
           drive_bus(1'b0, 1'b1, 32'(a), '1, 4'(s));
@@ -330,8 +330,8 @@ module eth_mac_regs_tb ();
       end
     end
     bus_idle();
-    rx_mid_frame = 1'b0;
-    rx_avail = 1'b0;
+    rx_in_frame = 1'b0;
+    rx_valid = 1'b0;
   endtask  // Automatic
 
   function automatic logic [31:0] ref_rdata();
@@ -339,9 +339,9 @@ module eth_mac_regs_tb ();
     if (ren) begin
       case (addr)
         32'h00: value[3:0] = ref_ctrl;
-        StatusAddr: value[2:0] = {tx_idle, rx_avail, tx_fits};
+        StatusAddr: value[2:0] = {tx_idle, rx_valid, tx_fits};
         FlagsAddr: value[1:0] = ref_flags;
-        RxDataAddr: if (rx_avail) value = rx_data;
+        RxDataAddr: if (rx_valid) value = rx_data;
         default: value = '0;
       endcase
     end
@@ -366,10 +366,10 @@ module eth_mac_regs_tb ();
           32'(wen && addr == TxLenAddr && strobe == 4'hF));
     check("bus write_tx_data", 32'(write_tx_data),
           32'(wen && addr == TxDataAddr && strobe == 4'hF));
-    check("bus read_rx_data", 32'(read_rx_data), 32'(ren && addr == RxDataAddr && rx_avail));
+    check("bus read_rx_data", 32'(read_rx_data), 32'(ren && addr == RxDataAddr && rx_valid));
     check("bus skip_rx_frame", 32'(skip_rx_frame),
-          32'(wen && addr == RxSkipAddr && strobe[0] && rx_mid_frame));
-    check("bus control", 32'({rx_trigger_enable, rx_enable, loopback, speed_100}), 32'(ref_ctrl));
+          32'(wen && addr == RxSkipAddr && strobe[0] && rx_in_frame));
+    check("bus control", 32'({rx_trigger_en, rx_en, loopback, speed_100}), 32'(ref_ctrl));
   endtask  // Automatic
 
   task automatic bus_step(input logic is_write, input logic is_read, input logic [31:0] a,
@@ -377,7 +377,7 @@ module eth_mac_regs_tb ();
                           input logic [2:0] status);
     drive_bus(is_write, is_read, a, d, s);
     {set_tx_ovf, set_tx_err} = flags;
-    {tx_idle, rx_avail, tx_fits} = status;
+    {tx_idle, rx_valid, tx_fits} = status;
     rx_data = $urandom;
     @(posedge hclk);
     if (hrst_n) check_bus();
@@ -415,7 +415,7 @@ module eth_mac_regs_tb ();
         RxDataAddr,
         RxSkipAddr
     };
-    rx_mid_frame = 1'b1;
+    rx_in_frame = 1'b1;
     for (int i = 0; i < NumRegs; i++) begin
       for (int b = 0; b < 32; b++) begin
         logic [31:0] near = addrs[i] ^ (32'(1) << b);
@@ -439,7 +439,7 @@ module eth_mac_regs_tb ();
       logic [1:0] flags = (2'($urandom) == 2'b00) ? 2'($urandom) : 2'b00;
       if (2'($urandom) == 2'b00) a ^= 32'(1) << 5'($urandom);
       if (8'($urandom) == 8'd0) reset_step();
-      rx_mid_frame = 1'($urandom);
+      rx_in_frame = 1'($urandom);
       bus_step(is_write, is_read, a, $urandom, s, flags, 3'($urandom));
     end
   endtask  // Automatic
@@ -459,7 +459,7 @@ module eth_mac_regs_tb ();
       {set_tx_ovf, set_tx_err} <= 2'b00;
       @(posedge hclk);
       check("control between edges",
-            32'({rx_trigger_enable, rx_enable, loopback, speed_100}), 32'(0));
+            32'({rx_trigger_en, rx_en, loopback, speed_100}), 32'(0));
       check_read("flags between edges", FlagsAddr, 32'(0));
     end
     bus_idle();
@@ -469,7 +469,7 @@ module eth_mac_regs_tb ();
     $dumpfile("tb.vcd");
     $dumpvars(0, eth_mac_regs_tb);
     do_reset();
-    check("reset", 32'({rx_trigger_enable, rx_enable, loopback, speed_100}), 32'(0));
+    check("reset", 32'({rx_trigger_en, rx_en, loopback, speed_100}), 32'(0));
     for (int i = 0; i < NumOps; i++) begin
       bus_op();
       if (12'($urandom) == 12'd0) do_reset();

@@ -1325,7 +1325,7 @@ module eth_mac_bench #(
   end
 
   always @(posedge hclk) begin
-    if (rx_more) check("rx back to back", 32'(dut.rx_avail), 32'(1));
+    if (rx_more) check("rx back to back", 32'(dut.rx_valid), 32'(1));
     rx_more <= dut.read_rx_data && !dut.rx_empty;
   end
 
