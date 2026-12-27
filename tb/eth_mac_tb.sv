@@ -446,7 +446,7 @@ module eth_mac_bench #(
     repeat (SettleClks) @(posedge clk);
     @(posedge hclk);
     div = new_div;
-    write_reg(CtrlAddr, {29'($urandom), 1'b1, loop_on, new_div == 1});
+    write_reg(CtrlAddr, {28'($urandom), 1'b0, 1'b1, loop_on, new_div == 1});
     check_reg("mode", CtrlAddr, 32'({1'b1, loop_on, new_div == 1}));
     repeat (4) @(posedge clk);
     @(posedge hclk);
@@ -575,8 +575,8 @@ module eth_mac_bench #(
     check_reg("other flag", FlagsAddr, 32'(1));
     drive_bus(1'b1, 1'b0, ClearAddr, 32'(1), 4'h1);
     check_reg("low strobe", FlagsAddr, 32'(0));
-    for (int v = 7; v >= 0; v--) begin
-      drive_bus(1'b1, 1'b0, CtrlAddr, {29'($urandom), 3'(v)}, 4'h1);
+    for (int v = 15; v >= 0; v--) begin
+      drive_bus(1'b1, 1'b0, CtrlAddr, {28'($urandom), 4'(v)}, 4'h1);
       check_reg("ctrl values", CtrlAddr, 32'(v));
     end
 
@@ -1039,7 +1039,7 @@ module eth_mac_bench #(
     logic [31:0] ctrl;
     @(posedge hclk);
     repeat (HoldPolls) begin
-      ctrl = 32'(3'($urandom));
+      ctrl = 32'(4'($urandom));
       check_reg("status in reset", StatusAddr, 32'(0));
       check_reg("data in reset", RxDataAddr, 32'(0));
       write_reg(CtrlAddr, ctrl);
