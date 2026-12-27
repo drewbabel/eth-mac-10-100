@@ -115,7 +115,8 @@ module eth_mac_regs #(
 
   always_comb begin
     case (addr)
-      CtrlAddr, StatusAddr, FlagsAddr, ClearAddr, TxLenAddr, TxDataAddr, RxDataAddr:
+      CtrlAddr, StatusAddr, FlagsAddr, ClearAddr, TxLenAddr, TxDataAddr, RxDataAddr,
+          RxSkipAddr:
       f_mapped = 1'b1;
       default: f_mapped = 1'b0;
     endcase
@@ -165,6 +166,7 @@ module eth_mac_regs #(
       if (addr == ADDR_WIDTH'('h18)) assert (rdata == '0);
       if ((addr == ADDR_WIDTH'('h1C)) && rx_avail) assert (rdata == rx_data);
       if ((addr == ADDR_WIDTH'('h1C)) && !rx_avail) assert (rdata == '0);
+      if (addr == ADDR_WIDTH'('h20)) assert (rdata == '0);
     end
   end
 
@@ -185,6 +187,11 @@ module eth_mac_regs #(
         assert (read_rx_data);
       end else begin
         assert (!read_rx_data);
+      end
+      if (wen && (addr == ADDR_WIDTH'('h20)) && strobe[0] && rx_mid_frame) begin
+        assert (skip_rx_frame);
+      end else begin
+        assert (!skip_rx_frame);
       end
     end
   end
@@ -210,6 +217,8 @@ module eth_mac_regs #(
       cover (write_tx_len);
       cover (write_tx_data);
       cover (read_rx_data);
+      cover (skip_rx_frame);
+      cover (wen && (addr == ADDR_WIDTH'('h20)) && (&strobe) && !skip_rx_frame);
       cover (wen && (&strobe) && (addr == ~ADDR_WIDTH'('h0B)) && !write_tx_len);
     end
   end
