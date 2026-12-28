@@ -157,6 +157,7 @@ module eth_mac_bench #(
   localparam int IdleWaitClks = 20;  // Both crossings done
   localparam int NumHandovers = 40;
   localparam int NumSlowHandovers = 10;
+  localparam int NumTriggerFrames = 10;
   localparam logic [31:0] CrcPoly = 32'hEDB8_8320;  // Reflected
 
   localparam logic [31:0] CtrlAddr = 32'h00;
@@ -181,6 +182,7 @@ module eth_mac_bench #(
   logic [31:0] rdata;
   logic error;
   logic request_stall;
+  logic rx_trigger;
   logic bus_busy = 1'b0;
   logic phy_tx_en;
   logic [1:0] phy_txd;
@@ -232,6 +234,11 @@ module eth_mac_bench #(
   logic [1:0] pair_seen;
   logic [2:0] pins_mid;
   logic [31:0] rdata_mid;
+  int trigger_cnt = 0;
+  logic trigger_q = 1'b0;
+  logic trigger_en_q = 1'b0;
+  logic rx_valid_q = 1'b0;
+  logic host_rst_q = 1'b0;
   time read_at = 0;
   time mid_at = 0;
 
@@ -253,6 +260,7 @@ module eth_mac_bench #(
       .rdata(rdata),
       .error(error),
       .request_stall(request_stall),
+      .rx_trigger(rx_trigger),
       .phy_tx_en(phy_tx_en),
       .phy_txd(phy_txd),
       .phy_crs_dv(phy_crs_dv),
@@ -929,6 +937,118 @@ module eth_mac_bench #(
     check_quiet(32'(0));
   endtask  // Automatic
 
+  task automatic set_trigger(input logic trigger_on);
+    write_reg(CtrlAddr, 32'({trigger_on, 3'b101}));
+  endtask  // Automatic
+
+  task automatic check_pulses(input string name, input int first_cnt, input int exp);
+    repeat (IdleWaitClks) @(posedge hclk);
+    check(name, 32'(trigger_cnt - first_cnt), 32'(exp));
+  endtask  // Automatic
+
+  // One read per pulse
+  task automatic read_on_trigger(input int tag, input int len, input int first_cnt);
+    int polls = 0;
+    for (int k = 0; k < read_count(len); k++) begin
+      while (trigger_cnt - first_cnt <= k && polls < MaxPolls) begin
+        @(posedge hclk);
+        polls++;
+      end
+      if (polls < MaxPolls) read_words(tag, len, k, 1);
+    end
+    check("pulse for every read", 32'(polls < MaxPolls), 32'(1));
+  endtask  // Automatic
+
+  task automatic test_trigger_frame(input int tag, input int len);
+    int first_cnt = trigger_cnt;
+    fork
+      peer_frame(tag, len);
+      read_on_trigger(tag, len, first_cnt);
+    join
+    check_pulses("pulses per frame", first_cnt, read_count(len));
+  endtask  // Automatic
+
+  // Frame gone before enable
+  task automatic test_trigger_gone(input int len, input int words_read);
+    int first_cnt;
+    set_trigger(1'b0);
+    first_cnt = trigger_cnt;
+    peer_frame(86, len);
+    @(posedge hclk);
+    read_words(86, len, 0, words_read);
+    if (words_read < read_count(len)) write_reg(RxSkipAddr, 32'(1));
+    set_trigger(1'b1);
+    repeat (SettleClks) @(posedge hclk);
+    check_pulses("pulses for gone frame", first_cnt, 0);
+  endtask  // Automatic
+
+  // Frame gone while enabled
+  task automatic test_trigger_skip(input int len, input int on_clks);
+    int first_cnt = trigger_cnt;
+    peer_frame(88, len);
+    wait_status(1, 1'b1);
+    repeat (on_clks) @(posedge hclk);
+    read_words(88, len, 0, 1);
+    write_reg(RxSkipAddr, 32'(1));
+    repeat (SettleClks) @(posedge hclk);
+    check("pulses at most", 32'(trigger_cnt - first_cnt <= read_count(len)), 32'(1));
+  endtask  // Automatic
+
+  // Reset between pulses
+  task automatic test_trigger_reset(input int on_clks);
+    int first_cnt;
+    set_mode(1'b0, 1);
+    set_trigger(1'b1);
+    first_cnt = trigger_cnt;
+    peer_frame(89, 1000);
+    wait_status(1, 1'b1);
+    repeat (4 + on_clks) @(posedge hclk);
+    check("pulses before reset", 32'(trigger_cnt != first_cnt), 32'(1));
+    do_reset();
+    div = 10;
+    check_reg("trigger off after reset", CtrlAddr, 32'(0));
+    set_mode(1'b0, 1);
+    set_trigger(1'b1);
+    test_trigger_frame(90, 61);
+    set_trigger(1'b0);
+  endtask  // Automatic
+
+  task automatic test_trigger();
+    int first_cnt;
+    set_mode(1'b0, 1);
+    set_trigger(1'b1);
+    for (int len = PadToBytes; len < PadToBytes + 5; len++) test_trigger_frame(80, len);
+    test_trigger_frame(81, MaxLenBytes - 4);
+    repeat (NumTriggerFrames) test_trigger_frame(82, $urandom_range(MaxLenBytes - 4, PadToBytes));
+
+    // All pulses before reads
+    first_cnt = trigger_cnt;
+    peer_frame(83, 200);
+    repeat (SettleClks) @(posedge hclk);
+    check_pulses("pulses before reads", first_cnt, read_count(200));
+    read_burst(83, 200);
+    check_pulses("pulses after reads", first_cnt, read_count(200));
+
+    // Two frames before enable
+    set_trigger(1'b0);
+    first_cnt = trigger_cnt;
+    peer_frame(84, 70);
+    peer_frame(85, 90);
+    check_pulses("pulses while off", first_cnt, 0);
+    set_trigger(1'b1);
+    read_on_trigger(84, 70, first_cnt);
+    read_on_trigger(85, 90, first_cnt + read_count(70));
+    check_pulses("pulses for both", first_cnt, read_count(70) + read_count(90));
+
+    for (int n = 1; n <= read_count(61); n++) test_trigger_gone(61, n);
+    test_trigger_gone(1000, 1);
+    for (int n = 0; n < 4; n++) test_trigger_skip(1000, n);
+    test_trigger_frame(87, 61);
+    set_trigger(1'b0);
+    check_reg("every frame gone", StatusAddr, 32'(5));
+    for (int n = 0; n < 4; n++) test_trigger_reset(n);
+  endtask  // Automatic
+
   // Status between every write
   task automatic test_idle_writes(input int len);
     check_reg("idle before frame", StatusAddr, 32'(5));
@@ -1277,6 +1397,7 @@ module eth_mac_bench #(
       test_overflow();
       test_skip();
       test_receive_enable();
+      test_trigger();
       test_bursts(1'b0, 1);
       test_bursts(1'b1, 10);
       test_bursts(1'b0, 10);
@@ -1327,6 +1448,17 @@ module eth_mac_bench #(
   always @(posedge hclk) begin
     if (rx_more) check("rx back to back", 32'(dut.rx_valid), 32'(1));
     rx_more <= dut.read_rx_data && !dut.rx_empty;
+  end
+
+  always @(posedge hclk) begin
+    if (!trigger_en_q) check("pulse while off", 32'(rx_trigger === 1'b1), 32'(0));
+    if (!rx_valid_q) check("pulse without frame", 32'(rx_trigger === 1'b1), 32'(0));
+    if (!host_rst_q) check("pulse in reset", 32'(rx_trigger === 1'b1), 32'(0));
+    if (rx_trigger && !trigger_q) trigger_cnt++;
+    trigger_q <= rx_trigger;
+    trigger_en_q <= dut.rx_trigger_en;
+    rx_valid_q <= dut.rx_valid;
+    host_rst_q <= dut.host_rst_n;
   end
 
   always @(posedge clk) begin
