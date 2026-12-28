@@ -26,6 +26,15 @@ module eth_mac_regs #(
 
     input wire set_tx_err,  // Software write error
     input wire set_tx_ovf,  // Write while FIFO full
+    input wire set_rx_done,
+    input wire set_tx_done,
+    input wire set_rx_full,  // Lost to full FIFO
+    input wire set_rx_bad,
+
+    // High until software clears
+    output logic irq_rx_done,
+    output logic irq_tx_done,
+    output logic irq_drop,
 
     output logic write_tx_len,
     output logic write_tx_data,
@@ -38,20 +47,28 @@ module eth_mac_regs #(
 
   localparam logic [ADDR_WIDTH-1:0] CtrlAddr = '0;
   localparam logic [ADDR_WIDTH-1:0] StatusAddr = ADDR_WIDTH'('h04);
-  localparam logic [ADDR_WIDTH-1:0] FlagsAddr = ADDR_WIDTH'('h08);  // Held send errors
+  localparam logic [ADDR_WIDTH-1:0] FlagsAddr = ADDR_WIDTH'('h08);  // Held events
   localparam logic [ADDR_WIDTH-1:0] ClearAddr = ADDR_WIDTH'('h10);  // 1 clears that flag
   localparam logic [ADDR_WIDTH-1:0] TxLenAddr = ADDR_WIDTH'('h14);  // In bytes
   localparam logic [ADDR_WIDTH-1:0] TxDataAddr = ADDR_WIDTH'('h18);
   localparam logic [ADDR_WIDTH-1:0] RxDataAddr = ADDR_WIDTH'('h1C);
   localparam logic [ADDR_WIDTH-1:0] RxSkipAddr = ADDR_WIDTH'('h20);  // Drop rest of frame
+  localparam logic [ADDR_WIDTH-1:0] RxFullCntAddr = ADDR_WIDTH'('h24);
+  localparam logic [ADDR_WIDTH-1:0] RxBadCntAddr = ADDR_WIDTH'('h28);
 
   localparam int CtrlBits = 4;
-  localparam int FlagBits = 2;
+  localparam int FlagBits = 6;
 
   logic [CtrlBits-1:0] ctrl_q;
   logic [FlagBits-1:0] flags_q;
   logic [FlagBits-1:0] flags_set;
   logic [FlagBits-1:0] flags_clear;
+  logic tx_err;
+  logic tx_ovf;
+  logic rx_full;
+  logic rx_bad;
+  logic [$bits(rdata)-1:0] rx_full_cnt;
+  logic [$bits(rdata)-1:0] rx_bad_cnt;
 
   always_ff @(posedge hclk) begin
     if (!hrst_n) begin
@@ -63,7 +80,7 @@ module eth_mac_regs #(
 
   assign {rx_trigger_en, rx_en, loopback, speed_100} = ctrl_q;
 
-  assign flags_set = {set_tx_ovf, set_tx_err};
+  assign flags_set = {set_rx_bad, set_rx_full, set_tx_done, set_rx_done, set_tx_ovf, set_tx_err};
   assign flags_clear = (wen && (addr == ClearAddr) && strobe[0]) ? wdata[FlagBits-1:0] : '0;
 
   // Set beats clear
@@ -72,6 +89,19 @@ module eth_mac_regs #(
       flags_q <= '0;
     end else begin
       flags_q <= (flags_q & ~flags_clear) | flags_set;
+    end
+  end
+
+  assign {rx_bad, rx_full, irq_tx_done, irq_rx_done, tx_ovf, tx_err} = flags_q;
+  assign irq_drop = tx_err || tx_ovf || rx_full || rx_bad;
+
+  always_ff @(posedge hclk) begin
+    if (!hrst_n) begin
+      rx_full_cnt <= '0;
+      rx_bad_cnt  <= '0;
+    end else begin
+      if (set_rx_full) rx_full_cnt <= rx_full_cnt + 1'b1;
+      if (set_rx_bad) rx_bad_cnt <= rx_bad_cnt + 1'b1;
     end
   end
 
@@ -91,6 +121,8 @@ module eth_mac_regs #(
         StatusAddr: rdata = 32'({tx_idle, rx_valid, tx_fits});
         FlagsAddr: rdata = 32'(flags_q);
         RxDataAddr: rdata = rx_valid ? rx_data : '0;
+        RxFullCntAddr: rdata = rx_full_cnt;
+        RxBadCntAddr: rdata = rx_bad_cnt;
         default: rdata = '0;
       endcase
     end
