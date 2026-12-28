@@ -18,6 +18,9 @@ module frame_fifo #(
     output logic             full,
     output logic             tx_fits,
     output logic             tx_drained,
+    output logic             count_frame,  // Good frame stored
+    output logic             drop_full,    // At last word
+    output logic             drop_bad,
 
     // Read
     input wire rd_clk,
@@ -55,7 +58,7 @@ module frame_fifo #(
   logic [$bits(wr_len)-1:0] frame_len_cnt;
   logic                     remove_frame;
   logic                     store_frame;
-  logic                     count_frame;
+  logic                     end_frame;
   logic                     mem_wr_en;
   logic [           AW-1:0] mem_wr_addr;
   logic [          WIDTH:0] mem_wr_data;
@@ -93,6 +96,11 @@ module frame_fifo #(
   assign remove_frame = wr_en && !ignore_frame && (full || (wr_last && wr_bad));
   assign store_frame = write_word && wr_last && !wr_bad;
   assign count_frame = (LEN_ENTRIES != 0) ? write_frame_len : store_frame;
+
+  // Full beats bad
+  assign end_frame = wr_en && wr_last;
+  assign drop_full = end_frame && (ignore_frame || full);
+  assign drop_bad = end_frame && wr_bad && !ignore_frame && !full;
   assign rd_ptr_wr = gray2bin(rd_gray_sync);
   assign wr_fill_cnt = wr_ptr - rd_ptr_wr;
   assign full = (wr_fill_cnt >= ($bits(wr_fill_cnt))'(DEPTH - LEN_ENTRIES));
