@@ -66,7 +66,10 @@ module frame_fifo_tb ();
       .rd_last(rd_last),
       .empty(empty),
       .tx_fits(),
-      .tx_drained()
+      .tx_drained(),
+      .count_frame(),
+      .drop_full(),
+      .drop_bad()
   );
 
   task automatic do_reset();
@@ -297,6 +300,9 @@ module frame_fifo_bench #(
   logic full;
   logic tx_fits;
   logic tx_drained;
+  logic count_frame;
+  logic drop_full;
+  logic drop_bad;
   logic rd_en = 1'b0;
   logic [WIDTH-1:0] rd_data;
   logic rd_last;
@@ -346,6 +352,10 @@ module frame_fifo_bench #(
   int no_fit_clks = 0;
   int drained_clks = 0;
   int unread_clks = 0;
+  int full_events = 0;
+  int bad_events = 0;
+  int both_events = 0;
+  int count_events = 0;
 
   always begin
     repeat (wr_half) #1;
@@ -377,7 +387,10 @@ module frame_fifo_bench #(
       .rd_last(rd_last),
       .empty(empty),
       .tx_fits(tx_fits),
-      .tx_drained(tx_drained)
+      .tx_drained(tx_drained),
+      .count_frame(count_frame),
+      .drop_full(drop_full),
+      .drop_bad(drop_bad)
   );
 
   task automatic check(input string name, input logic [WIDTH:0] got, input logic [WIDTH:0] exp);
@@ -660,6 +673,10 @@ module frame_fifo_bench #(
     check("full drops seen", (WIDTH + 1)'(full_drops > 0), 1);
     check("last word drops seen", (WIDTH + 1)'(full_last_drops > 0), 1);
     check("busy resets seen", (WIDTH + 1)'(busy_resets > 0), 1);
+    check("full events seen", (WIDTH + 1)'(full_events > 0), 1);
+    check("bad events seen", (WIDTH + 1)'(bad_events > 0), 1);
+    check("full and bad seen", (WIDTH + 1)'(both_events > 0), 1);
+    check("stored events seen", (WIDTH + 1)'(count_events > 0), 1);
     done = 1'b1;
   end
 
@@ -670,8 +687,24 @@ module frame_fifo_bench #(
     end
   end
 
+  // One event per frame
+  task automatic check_events();
+    logic last = wr_en && wr_last;
+    logic lost = skip_frame || full;
+    logic good = last && !lost && !wr_bad;
+    logic exp_count = (LEN_ENTRIES != 0) ? count_next : good;
+    check("drop_full", (WIDTH + 1)'(drop_full), (WIDTH + 1)'(last && lost));
+    check("drop_bad", (WIDTH + 1)'(drop_bad), (WIDTH + 1)'(last && !lost && wr_bad));
+    check("count_frame", (WIDTH + 1)'(count_frame), (WIDTH + 1)'(exp_count));
+    if (last && lost) full_events++;
+    if (last && lost && wr_bad) both_events++;
+    if (last && !lost && wr_bad) bad_events++;
+    if (exp_count) count_events++;
+  endtask  // Automatic
+
   // Entries used by writer
   always @(posedge wr_clk) begin
+    if (live && wr_rst_n) check_events();
     if (live && wr_rst_n && full !== full_early) begin
       check("full between edges", (WIDTH + 1)'(full), (WIDTH + 1)'(full_early));
     end

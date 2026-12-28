@@ -125,7 +125,10 @@ module frame_fifo_len_bench #(
       .rd_last(rd_last),
       .empty(empty),
       .tx_fits(),
-      .tx_drained()
+      .tx_drained(),
+      .count_frame(),
+      .drop_full(),
+      .drop_bad()
   );
 
   task automatic do_reset();
