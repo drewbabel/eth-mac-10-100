@@ -138,8 +138,10 @@ module eth_mac_regs #(
 
   always_ff @(posedge hclk) f_past_valid <= 1'b1;
 
+`ifndef ETH_MAC_REGS_ANY_COUNT
   // Reset pin
   initial assume (!hrst_n);
+`endif
 
   // Bus contract model
   always_ff @(posedge hclk) begin
@@ -153,7 +155,7 @@ module eth_mac_regs #(
   always_comb begin
     case (addr)
       CtrlAddr, StatusAddr, FlagsAddr, ClearAddr, TxLenAddr, TxDataAddr, RxDataAddr,
-          RxSkipAddr:
+          RxSkipAddr, RxFullCntAddr, RxBadCntAddr:
       f_mapped = 1'b1;
       default: f_mapped = 1'b0;
     endcase
@@ -197,6 +199,66 @@ module eth_mac_regs #(
     else if (f_clear && wdata[1]) f_ovf <= 1'b0;
   end
 
+  localparam int FirstEvent = 2;
+
+  logic [3:0] f_set;
+  logic [3:0] f_events;
+  logic [31:0] f_full_cnt;
+  logic [31:0] f_bad_cnt;
+
+  assign f_set = {set_rx_bad, set_rx_full, set_tx_done, set_rx_done};
+
+  always_ff @(posedge hclk) begin
+    for (int i = 0; i < $bits(f_set); i++) begin
+      if (!hrst_n) f_events[i] <= 1'b0;
+      else if (f_set[i]) f_events[i] <= 1'b1;
+      else if (f_clear && wdata[i+FirstEvent]) f_events[i] <= 1'b0;
+    end
+    f_full_cnt <= hrst_n ? f_full_cnt + 32'(set_rx_full) : '0;
+    f_bad_cnt  <= hrst_n ? f_bad_cnt + 32'(set_rx_bad) : '0;
+  end
+
+  always_comb begin
+    if (f_past_valid) begin
+      assert (irq_rx_done == f_events[0]);
+      assert (irq_tx_done == f_events[1]);
+      assert (irq_drop == (f_err || f_ovf || f_events[2] || f_events[3]));
+      assert (rx_full_cnt == f_full_cnt);
+      assert (rx_bad_cnt == f_bad_cnt);
+      if (ren && (addr == ADDR_WIDTH'('h24))) assert (rdata == f_full_cnt);
+      if (ren && (addr == ADDR_WIDTH'('h28))) assert (rdata == f_bad_cnt);
+    end
+  end
+
+  always_ff @(posedge hclk) begin
+    if (f_past_valid && hrst_n && $past(hrst_n)) begin
+      for (int i = 0; i < $bits(f_set); i++) begin
+        cover ($past(f_clear && wdata[i+FirstEvent] && f_set[i]) && f_events[i]);
+        cover ($past(f_clear && f_events[i]) && !f_events[i]);
+      end
+      cover (irq_drop && f_err && !f_ovf && f_events == '0);
+      cover (irq_drop && !f_err && f_ovf && f_events == '0);
+      cover (irq_drop && !f_err && !f_ovf && f_events == 4'b0100);
+      cover (irq_drop && !f_err && !f_ovf && f_events == 4'b1000);
+      cover (!irq_drop && irq_rx_done && irq_tx_done);
+      cover (ren && (addr == ADDR_WIDTH'('h24)) && rdata == 32'd2 && f_bad_cnt == '0);
+      cover (ren && (addr == ADDR_WIDTH'('h28)) && rdata == 32'd2 && f_full_cnt == '0);
+    end
+  end
+
+`ifdef ETH_MAC_REGS_ANY_COUNT
+  // Any count at start
+  initial assume (rx_full_cnt == f_full_cnt && rx_bad_cnt == f_bad_cnt);
+  initial assume (ctrl_q == f_ctrl && flags_q == {f_events, f_ovf, f_err});
+
+  always_ff @(posedge hclk) begin
+    if (f_past_valid) begin
+      cover ($past(set_rx_full && rx_full_cnt == '1 && hrst_n) && rx_full_cnt == '0);
+      cover ($past(set_rx_bad && rx_bad_cnt == '1 && hrst_n) && rx_bad_cnt == '0);
+    end
+  end
+`endif
+
   // Receive starts off
   always_ff @(posedge hclk) begin
     if (f_past_valid && !$past(hrst_n)) assert (!rx_en && !rx_trigger_en);
@@ -206,7 +268,7 @@ module eth_mac_regs #(
   always_comb begin
     if (f_past_valid && hrst_n && ren) begin
       if (addr == ADDR_WIDTH'('h04)) assert (rdata == {29'b0, tx_idle, rx_valid, tx_fits});
-      if (addr == ADDR_WIDTH'('h08)) assert (rdata == {30'b0, f_ovf, f_err});
+      if (addr == ADDR_WIDTH'('h08)) assert (rdata == {26'b0, f_events, f_ovf, f_err});
       if (addr == ADDR_WIDTH'('h10)) assert (rdata == '0);
       if (addr == ADDR_WIDTH'('h14)) assert (rdata == '0);
       if (addr == ADDR_WIDTH'('h18)) assert (rdata == '0);
@@ -244,7 +306,7 @@ module eth_mac_regs #(
 
   // Induction help
   always_comb begin
-    if (f_past_valid) assert (flags_q == {f_ovf, f_err});
+    if (f_past_valid) assert (flags_q == {f_events, f_ovf, f_err});
   end
 
   always_ff @(posedge hclk) begin

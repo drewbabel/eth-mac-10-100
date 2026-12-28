@@ -1,18 +1,24 @@
 [tasks]
 prove
 cover
+bmc_count: bmc count
+cover_count: cover count
 
 [options]
 prove: mode prove
 cover: mode cover
 cover: depth 10
+bmc: mode bmc
+bmc: depth 4
 
 [engines]
 prove: smtbmc z3
 prove: abc pdr
 cover: smtbmc yices
+bmc: smtbmc yices
 
 [script]
+count: read -define ETH_MAC_REGS_ANY_COUNT
 read -formal eth_mac_regs.sv
 prep -top eth_mac_regs
 
