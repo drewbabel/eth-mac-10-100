@@ -18,6 +18,8 @@ module eth_mac #(
     output logic error,
     output logic request_stall,
 
+    output logic rx_trigger,
+
     output logic phy_tx_en,
     output logic [1:0] phy_txd,
     input wire phy_crs_dv,
@@ -326,6 +328,16 @@ module eth_mac #(
       rx_skipping  <= drop_rx_word && !rx_rd_last;
     end
   end
+
+  rx_trigger u_rx_trigger (
+      .hclk(hclk),
+      .host_rst_n(host_rst_n),
+      .rx_trigger_en(rx_trigger_en),
+      .rx_valid(rx_valid),
+      .rx_rd_data(rx_rd_data),
+      .rx_in_frame(rx_in_frame),
+      .trigger(rx_trigger)
+  );
 
 endmodule
 
