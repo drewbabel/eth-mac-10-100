@@ -367,6 +367,39 @@ module frame_fifo #(
     assert (f_ends == o_wrf);
   end
 
+  logic f_end;
+  logic f_full_seen;
+  logic f_lost;
+  logic f_good;
+  logic f_good_last;
+
+  assign f_end  = wr_en && wr_last;
+  assign f_lost = f_full_seen || full;
+  assign f_good = f_end && !f_lost && !wr_bad;
+
+  initial assume (!f_full_seen && !f_good_last);
+
+  always_ff @(posedge wr_clk) begin
+    if (wr_en) f_full_seen <= f_lost && !wr_last;
+    f_good_last <= f_good;
+  end
+
+  // One event per frame
+  always_comb begin
+    assert (drop_full == (f_end && f_lost));
+    assert (drop_bad == (f_end && !f_lost && wr_bad));
+    assert (count_frame == ((LEN_ENTRIES != 0) ? f_good_last : f_good));
+    assert (ignore_frame == f_full_seen);
+  end
+
+  always @(posedge wr_clk) begin
+    cover (drop_full && full && !wr_bad);
+    cover (drop_full && !full);
+    cover (drop_full && wr_bad);
+    cover (drop_bad);
+    cover (count_frame);
+  end
+
   always @(posedge wr_clk) begin
     cover (full);
     cover (remove_frame && full);
