@@ -20,6 +20,11 @@ module eth_mac #(
 
     output logic rx_trigger,
 
+    // High until software clears
+    output logic irq_rx_done,
+    output logic irq_tx_done,
+    output logic irq_drop,
+
     output logic phy_tx_en,
     output logic [1:0] phy_txd,
     input wire phy_crs_dv,
@@ -39,6 +44,12 @@ module eth_mac #(
   logic write_tx_data;
   logic set_tx_err;
   logic set_tx_ovf;
+  logic set_rx_done;
+  logic set_tx_done;
+  logic set_rx_full;
+  logic set_rx_bad;
+  logic phy_tx_en_q;
+  logic finish_tx_frame;
 
   logic tx_wr_en;
   logic [31:0] tx_wr_data;
@@ -75,6 +86,9 @@ module eth_mac #(
   logic rx_words_open;
   logic rx_en_q;
   logic store_rx_frame;
+  logic count_rx_frame;
+  logic drop_rx_full;
+  logic drop_rx_bad;
 
   logic rx_empty;
   logic rx_rd_en;
@@ -129,6 +143,13 @@ module eth_mac #(
       .rx_data(rx_rd_data),
       .set_tx_err(set_tx_err),
       .set_tx_ovf(set_tx_ovf),
+      .set_rx_done(set_rx_done),
+      .set_tx_done(set_tx_done),
+      .set_rx_full(set_rx_full),
+      .set_rx_bad(set_rx_bad),
+      .irq_rx_done(irq_rx_done),
+      .irq_tx_done(irq_tx_done),
+      .irq_drop(irq_drop),
       .write_tx_len(write_tx_len),
       .write_tx_data(write_tx_data),
       .read_rx_data(read_rx_data),
@@ -175,6 +196,9 @@ module eth_mac #(
       .full(tx_full),
       .tx_fits(tx_fits),
       .tx_drained(tx_drained),
+      .count_frame(),
+      .drop_full(),
+      .drop_bad(),
       .rd_clk(clk),
       .rd_rst_n(line_rst_n),
       .rd_en(tx_rd_en),
@@ -293,12 +317,62 @@ module eth_mac #(
       .full(),
       .tx_fits(),
       .tx_drained(),
+      .count_frame(count_rx_frame),
+      .drop_full(drop_rx_full),
+      .drop_bad(drop_rx_bad),
       .rd_clk(hclk),
       .rd_rst_n(host_rst_n),
       .rd_en(rx_rd_en),
       .rd_data(rx_rd_data),
       .rd_last(rx_rd_last),
       .empty(rx_empty)
+  );
+
+  // Line events to bus
+  always_ff @(posedge clk) begin
+    if (!line_rst_n) begin
+      phy_tx_en_q <= 1'b0;
+    end else begin
+      phy_tx_en_q <= phy_tx_en;
+    end
+  end
+
+  assign finish_tx_frame = phy_tx_en_q && !phy_tx_en;
+
+  pulse_sync u_rx_done_sync (
+      .src_clk(clk),
+      .src_rst_n(line_rst_n),
+      .src_pulse(count_rx_frame),
+      .dst_clk(hclk),
+      .dst_rst_n(host_rst_n),
+      .dst_pulse(set_rx_done)
+  );
+
+  pulse_sync u_tx_done_sync (
+      .src_clk(clk),
+      .src_rst_n(line_rst_n),
+      .src_pulse(finish_tx_frame),
+      .dst_clk(hclk),
+      .dst_rst_n(host_rst_n),
+      .dst_pulse(set_tx_done)
+  );
+
+  pulse_sync u_rx_full_sync (
+      .src_clk(clk),
+      .src_rst_n(line_rst_n),
+      .src_pulse(drop_rx_full),
+      .dst_clk(hclk),
+      .dst_rst_n(host_rst_n),
+      .dst_pulse(set_rx_full)
+  );
+
+  pulse_sync u_rx_bad_sync (
+      .src_clk(clk),
+      .src_rst_n(line_rst_n),
+      .src_pulse(drop_rx_bad),
+      .dst_clk(hclk),
+      .dst_rst_n(host_rst_n),
+      .dst_pulse(set_rx_bad)
   );
 
   // Read ahead
