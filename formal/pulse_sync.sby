@@ -1,0 +1,23 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 40
+multiclock on
+
+[engines]
+prove: smtbmc z3
+prove: abc pdr
+cover: smtbmc yices
+
+[script]
+read -sv synchronizer.sv
+read -formal pulse_sync.sv
+prep -top pulse_sync
+
+[files]
+rtl/synchronizer.sv
+rtl/pulse_sync.sv
