@@ -15,7 +15,7 @@ A full-duplex 10/100 Mb/s Ethernet MAC for an RMII PHY, with:
 
 ## Verification
 
-Every module is verified by a self-checking testbench. SymbiYosys proofs also cover all modules except `crc`, `fifomem`, `synchronizer`, `tick_gen`, and the top-level `eth_mac`. In mutation testing with mcy, the testbenches and proofs detect every generated mutation that changes specified behavior.
+Every module is verified by a self-checking testbench. SymbiYosys proofs also cover all modules except `crc`, `fifomem`, `synchronizer`, `tick_gen`, and the top-level `eth_mac`.
 
 ## Implementation
 
