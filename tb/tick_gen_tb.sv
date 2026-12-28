@@ -70,8 +70,8 @@ module tick_gen_bench #(
   );
 
   task automatic do_reset();
-    rst_n = 1'b0;
-    clr   = 1'b0;
+    #1 rst_n = 1'b0;
+    clr = 1'b0;
     @(posedge clk);
     @(posedge clk);
     #1 rst_n = 1'b1;
@@ -117,7 +117,7 @@ module tick_gen_bench #(
     end
     repeat (2 * DIVISOR) @(posedge clk);
 
-    done = 1'b1;
+    #1 done = 1'b1;
   end
 
   // Reference model

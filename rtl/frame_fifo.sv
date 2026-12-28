@@ -17,6 +17,7 @@ module frame_fifo #(
     input  wire  [     10:0] wr_len,
     output logic             full,
     output logic             tx_fits,
+    output logic             tx_drained,
 
     // Read
     input wire rd_clk,
@@ -98,6 +99,9 @@ module frame_fifo #(
 
   // +1 for length
   assign tx_fits = (DEPTH - 32'(wr_fill_cnt) >= MaxDataWords + 1);
+
+  // Every word read out
+  assign tx_drained = (wr_fill_cnt == LenStep);
 
   always_comb begin
     mem_wr_en = write_word || write_frame_len;
@@ -339,6 +343,10 @@ module frame_fifo #(
     if (remove_frame || ignore_frame) assert (!store_frame);
     if (read_out && !rd_last) assert (rd_ptr != f_start);
 
+    // Drained means nothing unread
+    if (tx_drained) assert (f_fill == LenStep && o_wrf == '0);
+    if (f_fill == LenStep && o_rptr == '0) assert (tx_drained);
+
     // Last flags in memory
     f_ends = '0;
     for (int i = 0; i < DEPTH; i++) begin
@@ -356,6 +364,8 @@ module frame_fifo #(
     cover (remove_frame && full);
     cover (remove_frame && wr_bad);
     cover (store_frame);
+    cover (tx_drained && wr_frame_cnt != '0);
+    cover (!tx_drained && f_fill == LenStep);
   end
 
   always @(posedge rd_clk) begin

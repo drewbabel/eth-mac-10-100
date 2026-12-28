@@ -65,7 +65,8 @@ module frame_fifo_tb ();
       .rd_data(rd_data),
       .rd_last(rd_last),
       .empty(empty),
-      .tx_fits()
+      .tx_fits(),
+      .tx_drained()
   );
 
   task automatic do_reset();
@@ -295,6 +296,7 @@ module frame_fifo_bench #(
   logic [LenBits-1:0] wr_len = '0;
   logic full;
   logic tx_fits;
+  logic tx_drained;
   logic rd_en = 1'b0;
   logic [WIDTH-1:0] rd_data;
   logic rd_last;
@@ -318,6 +320,7 @@ module frame_fifo_bench #(
   logic count_next = 1'b0;
   logic full_early;
   logic fits_early;
+  logic drained_early;
   int entries = 0;
   int frames_stored = 0;
   int reads_seen = 0;
@@ -341,6 +344,8 @@ module frame_fifo_bench #(
   int busy_resets = 0;
   int fits_clks = 0;
   int no_fit_clks = 0;
+  int drained_clks = 0;
+  int unread_clks = 0;
 
   always begin
     repeat (wr_half) #1;
@@ -371,7 +376,8 @@ module frame_fifo_bench #(
       .rd_data(rd_data),
       .rd_last(rd_last),
       .empty(empty),
-      .tx_fits(tx_fits)
+      .tx_fits(tx_fits),
+      .tx_drained(tx_drained)
   );
 
   task automatic check(input string name, input logic [WIDTH:0] got, input logic [WIDTH:0] exp);
@@ -427,6 +433,7 @@ module frame_fifo_bench #(
     check("all words read", (WIDTH + 1)'(stored_words.size() == 0), 1);
     check("empty after last word", (WIDTH + 1)'(empty), 1);
     check("room after last word", (WIDTH + 1)'(full), 0);
+    check("drained after last word", (WIDTH + 1)'(tx_drained), 1);
   endtask  // Automatic
 
   task automatic release_wr();
@@ -459,6 +466,7 @@ module frame_fifo_bench #(
     #1 stored_words.delete();
     check("empty in reset", (WIDTH + 1)'(empty), 1);
     check("not full in reset", (WIDTH + 1)'(full), 0);
+    check("drained in reset", (WIDTH + 1)'(tx_drained), 1);
     check("fits in reset", (WIDTH + 1)'(tx_fits), (WIDTH + 1)'(DEPTH - LEN_ENTRIES >= FitWords));
     live = 1'b1;
     if (wr_first != 0) begin
@@ -645,6 +653,8 @@ module frame_fifo_bench #(
     // Every count at odd spacing
     if (LEN_ENTRIES != 0 && DEPTH >= FitWords) test_stream(100, 3);
     check("full seen", (WIDTH + 1)'(full_clks > 0), 1);
+    check("drained seen", (WIDTH + 1)'(drained_clks > 0), 1);
+    check("unread seen", (WIDTH + 1)'(unread_clks > 0), 1);
     check("frames kept", (WIDTH + 1)'(kept > 0), 1);
     check("bad drops seen", (WIDTH + 1)'(bad_drops > 0), 1);
     check("full drops seen", (WIDTH + 1)'(full_drops > 0), 1);
@@ -667,6 +677,9 @@ module frame_fifo_bench #(
     end
     if (live && wr_rst_n && tx_fits !== fits_early) begin
       check("fits between edges", (WIDTH + 1)'(tx_fits), (WIDTH + 1)'(fits_early));
+    end
+    if (live && wr_rst_n && tx_drained !== drained_early) begin
+      check("drained between edges", (WIDTH + 1)'(tx_drained), (WIDTH + 1)'(drained_early));
     end
     if (!wr_rst_n) begin
       frame_words.delete();
@@ -705,6 +718,7 @@ module frame_fifo_bench #(
     end
     #1 full_early = full;
     fits_early = tx_fits;
+    drained_early = tx_drained;
     if (live && wr_rst_n) begin
       if (full) full_clks++;
       if (entries - reads >= DEPTH) check("full with no room", (WIDTH + 1)'(full), 1);
@@ -716,6 +730,12 @@ module frame_fifo_bench #(
         check("no fit without room", (WIDTH + 1)'(tx_fits), 0);
       if (DEPTH - entries + reads_synced >= FitWords)
         check("fits with room", (WIDTH + 1)'(tx_fits), 1);
+      if (tx_drained) drained_clks++;
+      else unread_clks++;
+      if (used_entries() - reads != LEN_ENTRIES)
+        check("not drained with words", (WIDTH + 1)'(tx_drained), 0);
+      if (used_entries() - reads_synced == LEN_ENTRIES)
+        check("drained with none", (WIDTH + 1)'(tx_drained), 1);
     end
   end
 

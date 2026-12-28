@@ -18,6 +18,8 @@ module eth_mac #(
     output logic error,
     output logic request_stall,
 
+    output logic rx_trigger,
+
     output logic phy_tx_en,
     output logic [1:0] phy_txd,
     input wire phy_crs_dv,
@@ -45,6 +47,11 @@ module eth_mac #(
   logic tx_full;
   logic tx_fits;
   logic tx_open;
+  logic tx_frame_open;
+  logic tx_drained;
+  logic line_tx_idle;
+  logic line_tx_idle_sync;
+  logic tx_idle;
   logic tx_empty;
   logic tx_rd_en;
   logic [31:0] tx_rd_data;
@@ -65,17 +72,30 @@ module eth_mac #(
   logic rx_word_last;
   logic rx_word_bad;
   logic [10:0] rx_frame_len;
+  logic rx_words_open;
+  logic rx_en_q;
+  logic store_rx_frame;
 
   logic rx_empty;
   logic rx_rd_en;
   logic [31:0] rx_rd_data;
-  logic rx_avail;
+  logic rx_rd_last;
+  logic rx_rd_valid;
+  logic rx_valid;
+  logic rx_in_frame;
   logic read_rx_data;
+  logic skip_rx_frame;
+  logic drop_rx_word;
+  logic take_rx_word;
+  logic rx_skipping;
 
   logic reg_speed_100;
   logic reg_loopback;
+  logic reg_rx_en;
+  logic rx_trigger_en;
   logic speed_100;
   logic loopback;
+  logic rx_en;
 
   // Both sides reset together
   fifo_reset u_fifo_reset (
@@ -100,23 +120,28 @@ module eth_mac #(
       .request_stall(request_stall),
       .speed_100(reg_speed_100),
       .loopback(reg_loopback),
+      .rx_en(reg_rx_en),
+      .rx_trigger_en(rx_trigger_en),
       .tx_fits(tx_fits && tx_open),
-      .rx_avail(rx_avail),
+      .tx_idle(tx_idle),
+      .rx_valid(rx_valid),
+      .rx_in_frame(rx_in_frame),
       .rx_data(rx_rd_data),
       .set_tx_err(set_tx_err),
       .set_tx_ovf(set_tx_ovf),
       .write_tx_len(write_tx_len),
       .write_tx_data(write_tx_data),
-      .read_rx_data(read_rx_data)
+      .read_rx_data(read_rx_data),
+      .skip_rx_frame(skip_rx_frame)
   );
 
   synchronizer #(
-      .WIDTH(2)
+      .WIDTH(3)
   ) u_ctrl_sync (
       .clk(clk),
       .rst_n(rst_n),
-      .d({reg_loopback, reg_speed_100}),
-      .q({loopback, speed_100})
+      .d({reg_rx_en, reg_loopback, reg_speed_100}),
+      .q({rx_en, loopback, speed_100})
   );
 
   // Bus to line
@@ -130,6 +155,7 @@ module eth_mac #(
       .wr_en(tx_wr_en),
       .wr_data(tx_wr_data),
       .wr_last(tx_wr_last),
+      .frame_open(tx_frame_open),
       .set_tx_err(set_tx_err),
       .wr_bad(tx_wr_bad),
       .set_tx_ovf(set_tx_ovf)
@@ -148,6 +174,7 @@ module eth_mac #(
       .wr_len('0),
       .full(tx_full),
       .tx_fits(tx_fits),
+      .tx_drained(tx_drained),
       .rd_clk(clk),
       .rd_rst_n(line_rst_n),
       .rd_en(tx_rd_en),
@@ -203,6 +230,24 @@ module eth_mac #(
       .phy_rxd(phy_rxd)
   );
 
+  // Falls with first read
+  always_ff @(posedge clk) begin
+    if (!line_rst_n) begin
+      line_tx_idle <= 1'b0;
+    end else begin
+      line_tx_idle <= tx_empty && !tx_word_valid && !line_tx_valid && !phy_tx_en;
+    end
+  end
+
+  synchronizer u_tx_idle_sync (
+      .clk(hclk),
+      .rst_n(host_rst_n),
+      .d(line_tx_idle),
+      .q(line_tx_idle_sync)
+  );
+
+  assign tx_idle = !tx_frame_open && tx_drained && line_tx_idle_sync;
+
   // Line to bus
   bytes_to_word u_packer (
       .clk(clk),
@@ -220,6 +265,19 @@ module eth_mac #(
       .frame_len(rx_frame_len)
   );
 
+  // First word decides
+  assign store_rx_frame = rx_words_open ? rx_en_q : rx_en;
+
+  always_ff @(posedge clk) begin
+    if (!line_rst_n) begin
+      rx_words_open <= 1'b0;
+      rx_en_q   <= 1'b0;
+    end else if (rx_word_valid) begin
+      rx_words_open <= !rx_word_last;
+      rx_en_q   <= store_rx_frame;
+    end
+  end
+
   frame_fifo #(
       .WIDTH($bits(rx_rd_data)),
       .DEPTH(FIFO_DEPTH / 4),
@@ -227,33 +285,59 @@ module eth_mac #(
   ) u_rx_fifo (
       .wr_clk(clk),
       .wr_rst_n(line_rst_n),
-      .wr_en(rx_word_valid),
+      .wr_en(rx_word_valid && store_rx_frame),
       .wr_data(rx_word_data),
       .wr_last(rx_word_last),
       .wr_bad(rx_word_bad),
       .wr_len(rx_frame_len),
       .full(),
       .tx_fits(),
+      .tx_drained(),
       .rd_clk(hclk),
       .rd_rst_n(host_rst_n),
       .rd_en(rx_rd_en),
       .rd_data(rx_rd_data),
-      .rd_last(),
+      .rd_last(rx_rd_last),
       .empty(rx_empty)
   );
 
   // Read ahead
-  assign rx_rd_en = !rx_empty && (!rx_avail || read_rx_data);
+  assign rx_rd_en = !rx_empty && (!rx_rd_valid || take_rx_word);
 
   always_ff @(posedge hclk) begin
     if (!host_rst_n) begin
-      rx_avail <= 1'b0;
+      rx_rd_valid <= 1'b0;
     end else if (rx_rd_en) begin
-      rx_avail <= 1'b1;
-    end else if (read_rx_data) begin
-      rx_avail <= 1'b0;
+      rx_rd_valid <= 1'b1;
+    end else if (take_rx_word) begin
+      rx_rd_valid <= 1'b0;
     end
   end
+
+  // One word per clock
+  assign drop_rx_word = skip_rx_frame || rx_skipping;
+  assign take_rx_word = read_rx_data || drop_rx_word;
+  assign rx_valid = rx_rd_valid && !rx_skipping;
+
+  always_ff @(posedge hclk) begin
+    if (!host_rst_n) begin
+      rx_in_frame <= 1'b0;
+      rx_skipping  <= 1'b0;
+    end else if (take_rx_word) begin
+      rx_in_frame <= !rx_rd_last;
+      rx_skipping  <= drop_rx_word && !rx_rd_last;
+    end
+  end
+
+  rx_trigger u_rx_trigger (
+      .hclk(hclk),
+      .host_rst_n(host_rst_n),
+      .rx_trigger_en(rx_trigger_en),
+      .rx_valid(rx_valid),
+      .rx_rd_data(rx_rd_data),
+      .rx_in_frame(rx_in_frame),
+      .trigger(rx_trigger)
+  );
 
 endmodule
 
