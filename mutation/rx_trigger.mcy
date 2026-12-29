@@ -1,0 +1,12 @@
+[script]
+read -formal rtl/rx_trigger.sv
+hierarchy -check -top rx_trigger
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh rx_trigger rx_trigger_tb
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh rx_trigger prove cover

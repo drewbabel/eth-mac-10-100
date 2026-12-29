@@ -1,0 +1,12 @@
+[script]
+read -formal rtl/bytes_to_word.sv
+hierarchy -check -top bytes_to_word
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh bytes_to_word bytes_to_word_tb
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh "word_data when gold_word_valid" "word_last when gold_word_valid" "word_bad when gold_word_valid && gold_word_last" "frame_len when gold_word_valid && gold_word_last"
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh bytes_to_word prove cover

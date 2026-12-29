@@ -1,0 +1,17 @@
+[script]
+read -sv rtl/crc.sv
+read -sv rtl/synchronizer.sv
+read -sv rtl/tick_gen.sv
+read -sv rtl/rmii_tx.sv
+read -sv rtl/rmii_rx.sv
+read -sv rtl/rmii_phy_if.sv
+hierarchy -check -top rmii_phy_if -chparam PREAMBLE_BYTES 7 -chparam PAD_TO_BYTES 60 -chparam GAP_BYTES 12 -chparam MIN_FRAME_BYTES 64 -chparam MAX_FRAME_BYTES 1518 -chparam MAX_TAGGED_FRAME_BYTES 1522
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh rmii_phy_if rmii_phy_if_tb PREAMBLE_BYTES=7 PAD_TO_BYTES=60 GAP_BYTES=12 MIN_FRAME_BYTES=64 MAX_FRAME_BYTES=1518 MAX_TAGGED_FRAME_BYTES=1522
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh "rx_data when gold_rx_valid" "hold {in_tx_valid, in_tx_data, in_tx_last} while in_tx_valid && !gold_tx_ready"
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh rmii_phy_if

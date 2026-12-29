@@ -1,0 +1,12 @@
+[script]
+read -formal rtl/fifo_reset.sv
+hierarchy -check -top fifo_reset
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh fifo_reset eth_mac_tb
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh fifo_reset prove cover

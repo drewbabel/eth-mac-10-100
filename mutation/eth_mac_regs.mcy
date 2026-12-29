@@ -1,0 +1,12 @@
+[script]
+read -formal rtl/eth_mac_regs.sv
+hierarchy -check -top eth_mac_regs
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh eth_mac_regs eth_mac_regs_tb
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh eth_mac_regs prove cover

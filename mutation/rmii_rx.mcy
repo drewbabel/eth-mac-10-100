@@ -1,0 +1,14 @@
+[script]
+read -sv rtl/crc.sv
+read -formal rtl/synchronizer.sv
+read -formal rtl/rmii_rx.sv
+hierarchy -check -top rmii_rx -chparam MIN_FRAME_BYTES 64 -chparam MAX_FRAME_BYTES 1518 -chparam MAX_TAGGED_FRAME_BYTES 1522
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh rmii_rx rmii_rx_tb MIN_FRAME_BYTES=64 MAX_FRAME_BYTES=1518 MAX_TAGGED_FRAME_BYTES=1522
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh "rx_data when gold_rx_valid"
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh rmii_rx prove

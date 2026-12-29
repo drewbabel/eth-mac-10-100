@@ -1,0 +1,12 @@
+[script]
+read -sv rtl/crc.sv
+hierarchy -check -top crc -chparam WIDTH 32 -chparam DIN_W 2
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh crc crc_tb WIDTH=32 DIN_W=2
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh crc
