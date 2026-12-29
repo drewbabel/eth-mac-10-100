@@ -19,6 +19,9 @@ module eth_mac_regs #(
     output logic loopback,
     output logic rx_en,
     output logic rx_trigger_en,  // DMA pulses on
+    output logic all_multicast,  // Keep every group frame
+    output logic promiscuous,  // Keep every frame
+    output logic [47:0] station_addr,  // First byte lowest
 
     input wire tx_fits,   // Room for largest frame
     input wire tx_idle,   // Every written frame sent
@@ -55,8 +58,10 @@ module eth_mac_regs #(
   localparam logic [ADDR_WIDTH-1:0] RxSkipAddr = ADDR_WIDTH'('h20);  // Drop rest of frame
   localparam logic [ADDR_WIDTH-1:0] RxFullCntAddr = ADDR_WIDTH'('h24);
   localparam logic [ADDR_WIDTH-1:0] RxBadCntAddr = ADDR_WIDTH'('h28);
+  localparam logic [ADDR_WIDTH-1:0] StationLowAddr = ADDR_WIDTH'('h2C);
+  localparam logic [ADDR_WIDTH-1:0] StationHighAddr = ADDR_WIDTH'('h30);
 
-  localparam int CtrlBits = 4;
+  localparam int CtrlBits = 6;
   localparam int FlagBits = 6;
 
   logic [CtrlBits-1:0] ctrl_q;
@@ -78,7 +83,17 @@ module eth_mac_regs #(
     end
   end
 
-  assign {rx_trigger_en, rx_en, loopback, speed_100} = ctrl_q;
+  assign {promiscuous, all_multicast, rx_trigger_en, rx_en, loopback, speed_100} = ctrl_q;
+
+  // Whole words only
+  always_ff @(posedge hclk) begin
+    if (!hrst_n) begin
+      station_addr <= '0;
+    end else if (wen && (&strobe)) begin
+      if (addr == StationLowAddr) station_addr[31:0] <= wdata;
+      if (addr == StationHighAddr) station_addr[47:32] <= wdata[15:0];
+    end
+  end
 
   assign flags_set = {set_rx_bad, set_rx_full, set_tx_done, set_rx_done, set_tx_ovf, set_tx_err};
   assign flags_clear = (wen && (addr == ClearAddr) && strobe[0]) ? wdata[FlagBits-1:0] : '0;
@@ -123,6 +138,8 @@ module eth_mac_regs #(
         RxDataAddr: rdata = rx_valid ? rx_data : '0;
         RxFullCntAddr: rdata = rx_full_cnt;
         RxBadCntAddr: rdata = rx_bad_cnt;
+        StationLowAddr: rdata = station_addr[31:0];
+        StationHighAddr: rdata = 32'(station_addr[47:32]);
         default: rdata = '0;
       endcase
     end
