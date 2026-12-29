@@ -1,0 +1,13 @@
+[script]
+read -sv rtl/synchronizer.sv
+read -formal rtl/pulse_sync.sv
+hierarchy -check -top pulse_sync
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh pulse_sync pulse_sync_tb
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh pulse_sync prove cover

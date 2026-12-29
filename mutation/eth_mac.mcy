@@ -13,6 +13,8 @@ read -sv rtl/word_to_bytes.sv
 read -sv rtl/bytes_to_word.sv
 read -sv rtl/mm_to_stream.sv
 read -sv rtl/rx_trigger.sv
+read -sv rtl/pulse_sync.sv
+read -sv rtl/addr_filter.sv
 read -sv rtl/eth_mac.sv
 hierarchy -check -top eth_mac
 

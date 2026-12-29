@@ -19,6 +19,9 @@ module eth_mac_regs #(
     output logic loopback,
     output logic rx_en,
     output logic rx_trigger_en,  // DMA pulses on
+    output logic all_multicast,  // Keep every group frame
+    output logic promiscuous,  // Keep every frame
+    output logic [47:0] station_addr,  // First byte lowest
 
     input wire tx_fits,   // Room for largest frame
     input wire tx_idle,   // Every written frame sent
@@ -26,6 +29,15 @@ module eth_mac_regs #(
 
     input wire set_tx_err,  // Software write error
     input wire set_tx_ovf,  // Write while FIFO full
+    input wire set_rx_done,
+    input wire set_tx_done,
+    input wire set_rx_full,  // Lost to full FIFO
+    input wire set_rx_bad,
+
+    // High until software clears
+    output logic irq_rx_done,
+    output logic irq_tx_done,
+    output logic irq_drop,
 
     output logic write_tx_len,
     output logic write_tx_data,
@@ -38,20 +50,30 @@ module eth_mac_regs #(
 
   localparam logic [ADDR_WIDTH-1:0] CtrlAddr = '0;
   localparam logic [ADDR_WIDTH-1:0] StatusAddr = ADDR_WIDTH'('h04);
-  localparam logic [ADDR_WIDTH-1:0] FlagsAddr = ADDR_WIDTH'('h08);  // Held send errors
+  localparam logic [ADDR_WIDTH-1:0] FlagsAddr = ADDR_WIDTH'('h08);  // Held events
   localparam logic [ADDR_WIDTH-1:0] ClearAddr = ADDR_WIDTH'('h10);  // 1 clears that flag
   localparam logic [ADDR_WIDTH-1:0] TxLenAddr = ADDR_WIDTH'('h14);  // In bytes
   localparam logic [ADDR_WIDTH-1:0] TxDataAddr = ADDR_WIDTH'('h18);
   localparam logic [ADDR_WIDTH-1:0] RxDataAddr = ADDR_WIDTH'('h1C);
   localparam logic [ADDR_WIDTH-1:0] RxSkipAddr = ADDR_WIDTH'('h20);  // Drop rest of frame
+  localparam logic [ADDR_WIDTH-1:0] RxFullCntAddr = ADDR_WIDTH'('h24);
+  localparam logic [ADDR_WIDTH-1:0] RxBadCntAddr = ADDR_WIDTH'('h28);
+  localparam logic [ADDR_WIDTH-1:0] StationLowAddr = ADDR_WIDTH'('h2C);
+  localparam logic [ADDR_WIDTH-1:0] StationHighAddr = ADDR_WIDTH'('h30);
 
-  localparam int CtrlBits = 4;
-  localparam int FlagBits = 2;
+  localparam int CtrlBits = 6;
+  localparam int FlagBits = 6;
 
   logic [CtrlBits-1:0] ctrl_q;
   logic [FlagBits-1:0] flags_q;
   logic [FlagBits-1:0] flags_set;
   logic [FlagBits-1:0] flags_clear;
+  logic tx_err;
+  logic tx_ovf;
+  logic rx_full;
+  logic rx_bad;
+  logic [$bits(rdata)-1:0] rx_full_cnt;
+  logic [$bits(rdata)-1:0] rx_bad_cnt;
 
   always_ff @(posedge hclk) begin
     if (!hrst_n) begin
@@ -61,9 +83,19 @@ module eth_mac_regs #(
     end
   end
 
-  assign {rx_trigger_en, rx_en, loopback, speed_100} = ctrl_q;
+  assign {promiscuous, all_multicast, rx_trigger_en, rx_en, loopback, speed_100} = ctrl_q;
 
-  assign flags_set = {set_tx_ovf, set_tx_err};
+  // Whole words only
+  always_ff @(posedge hclk) begin
+    if (!hrst_n) begin
+      station_addr <= '0;
+    end else if (wen && (&strobe)) begin
+      if (addr == StationLowAddr) station_addr[31:0] <= wdata;
+      if (addr == StationHighAddr) station_addr[47:32] <= wdata[15:0];
+    end
+  end
+
+  assign flags_set = {set_rx_bad, set_rx_full, set_tx_done, set_rx_done, set_tx_ovf, set_tx_err};
   assign flags_clear = (wen && (addr == ClearAddr) && strobe[0]) ? wdata[FlagBits-1:0] : '0;
 
   // Set beats clear
@@ -72,6 +104,19 @@ module eth_mac_regs #(
       flags_q <= '0;
     end else begin
       flags_q <= (flags_q & ~flags_clear) | flags_set;
+    end
+  end
+
+  assign {rx_bad, rx_full, irq_tx_done, irq_rx_done, tx_ovf, tx_err} = flags_q;
+  assign irq_drop = tx_err || tx_ovf || rx_full || rx_bad;
+
+  always_ff @(posedge hclk) begin
+    if (!hrst_n) begin
+      rx_full_cnt <= '0;
+      rx_bad_cnt  <= '0;
+    end else begin
+      if (set_rx_full) rx_full_cnt <= rx_full_cnt + 1'b1;
+      if (set_rx_bad) rx_bad_cnt <= rx_bad_cnt + 1'b1;
     end
   end
 
@@ -91,6 +136,10 @@ module eth_mac_regs #(
         StatusAddr: rdata = 32'({tx_idle, rx_valid, tx_fits});
         FlagsAddr: rdata = 32'(flags_q);
         RxDataAddr: rdata = rx_valid ? rx_data : '0;
+        RxFullCntAddr: rdata = rx_full_cnt;
+        RxBadCntAddr: rdata = rx_bad_cnt;
+        StationLowAddr: rdata = station_addr[31:0];
+        StationHighAddr: rdata = 32'(station_addr[47:32]);
         default: rdata = '0;
       endcase
     end
@@ -102,12 +151,15 @@ module eth_mac_regs #(
 `ifdef FORMAL
   logic f_past_valid = 1'b0;
   logic [CtrlBits-1:0] f_ctrl;
+  logic [47:0] f_station;
   logic f_mapped;
 
   always_ff @(posedge hclk) f_past_valid <= 1'b1;
 
+`ifndef ETH_MAC_REGS_ANY_COUNT
   // Reset pin
   initial assume (!hrst_n);
+`endif
 
   // Bus contract model
   always_ff @(posedge hclk) begin
@@ -118,10 +170,16 @@ module eth_mac_regs #(
     end
   end
 
+  always_ff @(posedge hclk) begin
+    if (!hrst_n) f_station <= '0;
+    else if (wen && strobe == 4'hF && addr == ADDR_WIDTH'('h2C)) f_station[31:0] <= wdata;
+    else if (wen && strobe == 4'hF && addr == ADDR_WIDTH'('h30)) f_station[47:32] <= wdata[15:0];
+  end
+
   always_comb begin
     case (addr)
       CtrlAddr, StatusAddr, FlagsAddr, ClearAddr, TxLenAddr, TxDataAddr, RxDataAddr,
-          RxSkipAddr:
+          RxSkipAddr, RxFullCntAddr, RxBadCntAddr, StationLowAddr, StationHighAddr:
       f_mapped = 1'b1;
       default: f_mapped = 1'b0;
     endcase
@@ -129,7 +187,10 @@ module eth_mac_regs #(
 
   always_comb begin
     if (f_past_valid) begin
-      assert ({rx_trigger_en, rx_en, loopback, speed_100} == f_ctrl);
+      assert ({promiscuous, all_multicast, rx_trigger_en, rx_en, loopback, speed_100} == f_ctrl);
+      assert (station_addr == f_station);
+      if (ren && (addr == ADDR_WIDTH'('h2C))) assert (rdata == f_station[31:0]);
+      if (ren && (addr == ADDR_WIDTH'('h30))) assert (rdata == {16'd0, f_station[47:32]});
       if (ren && (addr == '0)) assert (rdata == 32'(f_ctrl));
       if (!ren || !f_mapped) assert (rdata == '0);
     end
@@ -145,7 +206,10 @@ module eth_mac_regs #(
       cover (rx_trigger_en && !rx_en && !loopback && !speed_100);
       cover ($past(rx_trigger_en && hrst_n) && !rx_trigger_en);
       cover ($past(wen) && $past(addr) == '0 && !$past(strobe[0]) && $past(hrst_n) && speed_100);
-      cover (ren && (addr == '0) && rdata == 32'd15);
+      cover (ren && (addr == '0) && rdata == 32'd63);
+      cover (promiscuous && !all_multicast);
+      cover (all_multicast && !promiscuous);
+      cover (station_addr == 48'h5634_1200_0002);
     end
   end
 
@@ -165,6 +229,67 @@ module eth_mac_regs #(
     else if (f_clear && wdata[1]) f_ovf <= 1'b0;
   end
 
+  localparam int FirstEvent = 2;
+
+  logic [3:0] f_set;
+  logic [3:0] f_events;
+  logic [31:0] f_full_cnt;
+  logic [31:0] f_bad_cnt;
+
+  assign f_set = {set_rx_bad, set_rx_full, set_tx_done, set_rx_done};
+
+  always_ff @(posedge hclk) begin
+    for (int i = 0; i < $bits(f_set); i++) begin
+      if (!hrst_n) f_events[i] <= 1'b0;
+      else if (f_set[i]) f_events[i] <= 1'b1;
+      else if (f_clear && wdata[i+FirstEvent]) f_events[i] <= 1'b0;
+    end
+    f_full_cnt <= hrst_n ? f_full_cnt + 32'(set_rx_full) : '0;
+    f_bad_cnt  <= hrst_n ? f_bad_cnt + 32'(set_rx_bad) : '0;
+  end
+
+  always_comb begin
+    if (f_past_valid) begin
+      assert (irq_rx_done == f_events[0]);
+      assert (irq_tx_done == f_events[1]);
+      assert (irq_drop == (f_err || f_ovf || f_events[2] || f_events[3]));
+      assert (rx_full_cnt == f_full_cnt);
+      assert (rx_bad_cnt == f_bad_cnt);
+      if (ren && (addr == ADDR_WIDTH'('h24))) assert (rdata == f_full_cnt);
+      if (ren && (addr == ADDR_WIDTH'('h28))) assert (rdata == f_bad_cnt);
+    end
+  end
+
+  always_ff @(posedge hclk) begin
+    if (f_past_valid && hrst_n && $past(hrst_n)) begin
+      for (int i = 0; i < $bits(f_set); i++) begin
+        cover ($past(f_clear && wdata[i+FirstEvent] && f_set[i]) && f_events[i]);
+        cover ($past(f_clear && f_events[i]) && !f_events[i]);
+      end
+      cover (irq_drop && f_err && !f_ovf && f_events == '0);
+      cover (irq_drop && !f_err && f_ovf && f_events == '0);
+      cover (irq_drop && !f_err && !f_ovf && f_events == 4'b0100);
+      cover (irq_drop && !f_err && !f_ovf && f_events == 4'b1000);
+      cover (!irq_drop && irq_rx_done && irq_tx_done);
+      cover (ren && (addr == ADDR_WIDTH'('h24)) && rdata == 32'd2 && f_bad_cnt == '0);
+      cover (ren && (addr == ADDR_WIDTH'('h28)) && rdata == 32'd2 && f_full_cnt == '0);
+    end
+  end
+
+`ifdef ETH_MAC_REGS_ANY_COUNT
+  // Any count at start
+  initial assume (rx_full_cnt == f_full_cnt && rx_bad_cnt == f_bad_cnt);
+  initial assume (station_addr == f_station);
+  initial assume (ctrl_q == f_ctrl && flags_q == {f_events, f_ovf, f_err});
+
+  always_ff @(posedge hclk) begin
+    if (f_past_valid) begin
+      cover ($past(set_rx_full && rx_full_cnt == '1 && hrst_n) && rx_full_cnt == '0);
+      cover ($past(set_rx_bad && rx_bad_cnt == '1 && hrst_n) && rx_bad_cnt == '0);
+    end
+  end
+`endif
+
   // Receive starts off
   always_ff @(posedge hclk) begin
     if (f_past_valid && !$past(hrst_n)) assert (!rx_en && !rx_trigger_en);
@@ -174,7 +299,7 @@ module eth_mac_regs #(
   always_comb begin
     if (f_past_valid && hrst_n && ren) begin
       if (addr == ADDR_WIDTH'('h04)) assert (rdata == {29'b0, tx_idle, rx_valid, tx_fits});
-      if (addr == ADDR_WIDTH'('h08)) assert (rdata == {30'b0, f_ovf, f_err});
+      if (addr == ADDR_WIDTH'('h08)) assert (rdata == {26'b0, f_events, f_ovf, f_err});
       if (addr == ADDR_WIDTH'('h10)) assert (rdata == '0);
       if (addr == ADDR_WIDTH'('h14)) assert (rdata == '0);
       if (addr == ADDR_WIDTH'('h18)) assert (rdata == '0);
@@ -212,7 +337,7 @@ module eth_mac_regs #(
 
   // Induction help
   always_comb begin
-    if (f_past_valid) assert (flags_q == {f_ovf, f_err});
+    if (f_past_valid) assert (flags_q == {f_events, f_ovf, f_err});
   end
 
   always_ff @(posedge hclk) begin

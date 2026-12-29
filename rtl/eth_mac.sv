@@ -20,6 +20,11 @@ module eth_mac #(
 
     output logic rx_trigger,
 
+    // High until software clears
+    output logic irq_rx_done,
+    output logic irq_tx_done,
+    output logic irq_drop,
+
     output logic phy_tx_en,
     output logic [1:0] phy_txd,
     input wire phy_crs_dv,
@@ -39,6 +44,12 @@ module eth_mac #(
   logic write_tx_data;
   logic set_tx_err;
   logic set_tx_ovf;
+  logic set_rx_done;
+  logic set_tx_done;
+  logic set_rx_full;
+  logic set_rx_bad;
+  logic phy_tx_en_q;
+  logic finish_tx_frame;
 
   logic tx_wr_en;
   logic [31:0] tx_wr_data;
@@ -71,10 +82,15 @@ module eth_mac #(
   logic [31:0] rx_word_data;
   logic rx_word_last;
   logic rx_word_bad;
+  logic rx_reject;
+  logic rx_word_reject;
   logic [10:0] rx_frame_len;
   logic rx_words_open;
   logic rx_en_q;
   logic store_rx_frame;
+  logic count_rx_frame;
+  logic drop_rx_full;
+  logic drop_rx_bad;
 
   logic rx_empty;
   logic rx_rd_en;
@@ -96,6 +112,13 @@ module eth_mac #(
   logic speed_100;
   logic loopback;
   logic rx_en;
+
+  logic [47:0] reg_station_addr;
+  logic reg_all_multicast;
+  logic reg_promiscuous;
+  logic [47:0] station_addr;
+  logic all_multicast;
+  logic promiscuous;
 
   // Both sides reset together
   fifo_reset u_fifo_reset (
@@ -122,6 +145,9 @@ module eth_mac #(
       .loopback(reg_loopback),
       .rx_en(reg_rx_en),
       .rx_trigger_en(rx_trigger_en),
+      .all_multicast(reg_all_multicast),
+      .promiscuous(reg_promiscuous),
+      .station_addr(reg_station_addr),
       .tx_fits(tx_fits && tx_open),
       .tx_idle(tx_idle),
       .rx_valid(rx_valid),
@@ -129,6 +155,13 @@ module eth_mac #(
       .rx_data(rx_rd_data),
       .set_tx_err(set_tx_err),
       .set_tx_ovf(set_tx_ovf),
+      .set_rx_done(set_rx_done),
+      .set_tx_done(set_tx_done),
+      .set_rx_full(set_rx_full),
+      .set_rx_bad(set_rx_bad),
+      .irq_rx_done(irq_rx_done),
+      .irq_tx_done(irq_tx_done),
+      .irq_drop(irq_drop),
       .write_tx_len(write_tx_len),
       .write_tx_data(write_tx_data),
       .read_rx_data(read_rx_data),
@@ -142,6 +175,16 @@ module eth_mac #(
       .rst_n(rst_n),
       .d({reg_rx_en, reg_loopback, reg_speed_100}),
       .q({rx_en, loopback, speed_100})
+  );
+
+  // Set before enabling receive
+  synchronizer #(
+      .WIDTH($bits(station_addr) + 2)
+  ) u_filter_sync (
+      .clk(clk),
+      .rst_n(rst_n),
+      .d({reg_promiscuous, reg_all_multicast, reg_station_addr}),
+      .q({promiscuous, all_multicast, station_addr})
   );
 
   // Bus to line
@@ -175,6 +218,9 @@ module eth_mac #(
       .full(tx_full),
       .tx_fits(tx_fits),
       .tx_drained(tx_drained),
+      .count_frame(),
+      .drop_full(),
+      .drop_bad(),
       .rd_clk(clk),
       .rd_rst_n(line_rst_n),
       .rd_en(tx_rd_en),
@@ -248,6 +294,18 @@ module eth_mac #(
 
   assign tx_idle = !tx_frame_open && tx_drained && line_tx_idle_sync;
 
+  addr_filter u_addr_filter (
+      .clk(clk),
+      .rst_n(line_rst_n),
+      .byte_valid(line_rx_valid),
+      .byte_data(line_rx_data),
+      .byte_last(line_rx_last),
+      .station_addr(station_addr),
+      .all_multicast(all_multicast),
+      .promiscuous(promiscuous),
+      .reject(rx_reject)
+  );
+
   // Line to bus
   bytes_to_word u_packer (
       .clk(clk),
@@ -256,7 +314,7 @@ module eth_mac #(
       .byte_ready(),
       .byte_data(line_rx_data),
       .byte_last(line_rx_last),
-      .byte_bad(line_rx_bad),
+      .byte_bad(line_rx_bad || rx_reject),
       .word_valid(rx_word_valid),
       .word_ready(1'b1),
       .word_data(rx_word_data),
@@ -264,6 +322,15 @@ module eth_mac #(
       .word_bad(rx_word_bad),
       .frame_len(rx_frame_len)
   );
+
+  // Aligned with word
+  always_ff @(posedge clk) begin
+    if (!line_rst_n) begin
+      rx_word_reject <= 1'b0;
+    end else if (line_rx_valid) begin
+      rx_word_reject <= rx_reject;
+    end
+  end
 
   // First word decides
   assign store_rx_frame = rx_words_open ? rx_en_q : rx_en;
@@ -293,12 +360,62 @@ module eth_mac #(
       .full(),
       .tx_fits(),
       .tx_drained(),
+      .count_frame(count_rx_frame),
+      .drop_full(drop_rx_full),
+      .drop_bad(drop_rx_bad),
       .rd_clk(hclk),
       .rd_rst_n(host_rst_n),
       .rd_en(rx_rd_en),
       .rd_data(rx_rd_data),
       .rd_last(rx_rd_last),
       .empty(rx_empty)
+  );
+
+  // Line events to bus
+  always_ff @(posedge clk) begin
+    if (!line_rst_n) begin
+      phy_tx_en_q <= 1'b0;
+    end else begin
+      phy_tx_en_q <= phy_tx_en;
+    end
+  end
+
+  assign finish_tx_frame = phy_tx_en_q && !phy_tx_en;
+
+  pulse_sync u_rx_done_sync (
+      .src_clk(clk),
+      .src_rst_n(line_rst_n),
+      .src_pulse(count_rx_frame),
+      .dst_clk(hclk),
+      .dst_rst_n(host_rst_n),
+      .dst_pulse(set_rx_done)
+  );
+
+  pulse_sync u_tx_done_sync (
+      .src_clk(clk),
+      .src_rst_n(line_rst_n),
+      .src_pulse(finish_tx_frame),
+      .dst_clk(hclk),
+      .dst_rst_n(host_rst_n),
+      .dst_pulse(set_tx_done)
+  );
+
+  pulse_sync u_rx_full_sync (
+      .src_clk(clk),
+      .src_rst_n(line_rst_n),
+      .src_pulse(drop_rx_full && !rx_word_reject),
+      .dst_clk(hclk),
+      .dst_rst_n(host_rst_n),
+      .dst_pulse(set_rx_full)
+  );
+
+  pulse_sync u_rx_bad_sync (
+      .src_clk(clk),
+      .src_rst_n(line_rst_n),
+      .src_pulse(drop_rx_bad && !rx_word_reject),
+      .dst_clk(hclk),
+      .dst_rst_n(host_rst_n),
+      .dst_pulse(set_rx_bad)
   );
 
   // Read ahead

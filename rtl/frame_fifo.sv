@@ -18,6 +18,9 @@ module frame_fifo #(
     output logic             full,
     output logic             tx_fits,
     output logic             tx_drained,
+    output logic             count_frame,  // Good frame stored
+    output logic             drop_full,    // At last word
+    output logic             drop_bad,
 
     // Read
     input wire rd_clk,
@@ -55,7 +58,7 @@ module frame_fifo #(
   logic [$bits(wr_len)-1:0] frame_len_cnt;
   logic                     remove_frame;
   logic                     store_frame;
-  logic                     count_frame;
+  logic                     end_frame;
   logic                     mem_wr_en;
   logic [           AW-1:0] mem_wr_addr;
   logic [          WIDTH:0] mem_wr_data;
@@ -93,6 +96,11 @@ module frame_fifo #(
   assign remove_frame = wr_en && !ignore_frame && (full || (wr_last && wr_bad));
   assign store_frame = write_word && wr_last && !wr_bad;
   assign count_frame = (LEN_ENTRIES != 0) ? write_frame_len : store_frame;
+
+  // Full beats bad
+  assign end_frame = wr_en && wr_last;
+  assign drop_full = end_frame && (ignore_frame || full);
+  assign drop_bad = end_frame && wr_bad && !ignore_frame && !full;
   assign rd_ptr_wr = gray2bin(rd_gray_sync);
   assign wr_fill_cnt = wr_ptr - rd_ptr_wr;
   assign full = (wr_fill_cnt >= ($bits(wr_fill_cnt))'(DEPTH - LEN_ENTRIES));
@@ -357,6 +365,39 @@ module frame_fifo #(
       if (f_used != 0 && AW'(i) == f_start[AW-1:0] - 1'b1) assert (f_mem[i][WIDTH]);
     end
     assert (f_ends == o_wrf);
+  end
+
+  logic f_end;
+  logic f_full_seen;
+  logic f_lost;
+  logic f_good;
+  logic f_good_last;
+
+  assign f_end  = wr_en && wr_last;
+  assign f_lost = f_full_seen || full;
+  assign f_good = f_end && !f_lost && !wr_bad;
+
+  initial assume (!f_full_seen && !f_good_last);
+
+  always_ff @(posedge wr_clk) begin
+    if (wr_en) f_full_seen <= f_lost && !wr_last;
+    f_good_last <= f_good;
+  end
+
+  // One event per frame
+  always_comb begin
+    assert (drop_full == (f_end && f_lost));
+    assert (drop_bad == (f_end && !f_lost && wr_bad));
+    assert (count_frame == ((LEN_ENTRIES != 0) ? f_good_last : f_good));
+    assert (ignore_frame == f_full_seen);
+  end
+
+  always @(posedge wr_clk) begin
+    cover (drop_full && full && !wr_bad);
+    cover (drop_full && !full);
+    cover (drop_full && wr_bad);
+    cover (drop_bad);
+    cover (count_frame);
   end
 
   always @(posedge wr_clk) begin

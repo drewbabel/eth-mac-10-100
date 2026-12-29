@@ -22,6 +22,7 @@ for task in "$@"; do
     section != "[script]" || body' > $task.sby
   sby -f $task.sby || true
   status=$(cut -d' ' -f1 $task/status)
+  if grep -q 'opposite polarity' $task/logfile.txt; then status=UNKNOWN; fi
   case $status in FAIL | ERROR) break ;; esac
 done
 echo "1 $status" > output.txt

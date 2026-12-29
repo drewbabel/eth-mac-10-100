@@ -12,8 +12,10 @@ module eth_mac_tb ();
   localparam int MinIdleChecks = 390_000;
   localparam int MinResetChecks = 350_000;
   localparam int MinResetRounds = 49;
+  localparam int MinEventChecks = 800_000;
   localparam int TimeoutClks = 2_000_000;
 
+  int event_checks;
   int checks;
   int line_checks;
   int directed_checks;
@@ -65,12 +67,34 @@ module eth_mac_tb ();
       .HCLK_HALF(23)
   ) slow_bench ();
 
+  eth_mac_bench #(
+      .LOOPBACK(1'b0),
+      .IDLE_ONLY(1'b1),
+      .EVENTS_ONLY(1'b1),
+      .HCLK_HALF(3)
+  ) fast_event_bench ();
+
+  eth_mac_bench #(
+      .LOOPBACK(1'b0),
+      .IDLE_ONLY(1'b1),
+      .EVENTS_ONLY(1'b1),
+      .HCLK_HALF(20)
+  ) slow_event_bench ();
+
   assign all_errors = loop_bench.errors + wire_bench.errors + cold_bench.errors +
-      fast_bench.errors + slow_bench.errors;
+      fast_bench.errors + slow_bench.errors + fast_event_bench.errors + slow_event_bench.errors;
+
+  function automatic int least(input int a, input int b);
+    least = (a < b) ? a : b;
+  endfunction
 
   task automatic do_verdict();
     checks = loop_bench.checks + wire_bench.checks + cold_bench.checks;
     checks += fast_bench.checks + slow_bench.checks;
+    checks += fast_event_bench.checks + slow_event_bench.checks;
+    event_checks = least(fast_event_bench.event_checks, slow_event_bench.event_checks);
+    event_checks = least(event_checks, least(fast_bench.event_checks, slow_bench.event_checks));
+    event_checks = least(event_checks, wire_bench.event_checks);
     errors = all_errors;
     line_checks = loop_bench.line_checks + wire_bench.line_checks;
     directed_checks = wire_bench.directed_checks;
@@ -85,6 +109,9 @@ module eth_mac_tb ();
     end else if (fast_bench.checks < MinIdleChecks || slow_bench.checks < MinIdleChecks) begin
       $fatal(1, "TB UNDER-RAN: %0d fast and %0d slow checks, expected at least %0d each",
              fast_bench.checks, slow_bench.checks, MinIdleChecks);
+    end else if (event_checks < MinEventChecks) begin
+      $fatal(1, "TB UNDER-RAN: %0d event checks, expected at least %0d each", event_checks,
+             MinEventChecks);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -98,6 +125,7 @@ module eth_mac_tb ();
     $dumpvars(0, eth_mac_tb);
     wait (loop_bench.done && wire_bench.done && cold_bench.done);
     wait (fast_bench.done && slow_bench.done);
+    wait (fast_event_bench.done && slow_event_bench.done);
     do_verdict();
   end
 
@@ -121,6 +149,7 @@ module eth_mac_bench #(
     parameter int FIFO_DEPTH = 2048,
     parameter logic COLD_START = 1'b0,
     parameter logic IDLE_ONLY = 1'b0,
+    parameter logic EVENTS_ONLY = 1'b0,
     parameter int HCLK_HALF = 7,
     parameter int NUM_FRAMES = 1,
     parameter int NUM_WORDS = 1,
@@ -131,6 +160,7 @@ module eth_mac_bench #(
   int checks = 0;
   int line_checks = 0;
   int directed_checks = 0;
+  int event_checks = 0;
   int reset_checks = 0;
   int reset_rounds = 0;
   int errors = 0;
@@ -168,6 +198,53 @@ module eth_mac_bench #(
   localparam logic [31:0] TxDataAddr = 32'h18;
   localparam logic [31:0] RxDataAddr = 32'h1C;
   localparam logic [31:0] RxSkipAddr = 32'h20;
+  localparam logic [31:0] RxFullCntAddr = 32'h24;
+  localparam logic [31:0] RxBadCntAddr = 32'h28;
+
+  localparam logic [31:0] StationLowAddr = 32'h2C;
+  localparam logic [31:0] StationHighAddr = 32'h30;
+
+  localparam logic [31:0] KeepAll = 32'h20;  // Promiscuous bit
+  localparam int BroadcastTag = 501;
+  localparam int StationTag = 340;  // Even tags are unicast
+  localparam int GroupTag = 341;
+  localparam int NumFilterAddrs = 16;
+  localparam int ClearBitTag = 342;  // Address bit 32 clear
+
+  localparam logic [31:0] RxDoneFlag = 32'h04;
+  localparam logic [31:0] TxDoneFlag = 32'h08;
+  localparam logic [31:0] RxFullFlag = 32'h10;
+  localparam logic [31:0] RxBadFlag = 32'h20;
+  localparam logic [31:0] LineFlags = RxDoneFlag | TxDoneFlag | RxFullFlag | RxBadFlag;
+  localparam logic [31:0] LostFlags = RxFullFlag | RxBadFlag | 32'h03;
+  localparam int NumEvents = 4;
+  localparam int TxDoneEvent = 1;
+  localparam int MinEventClks = 26;
+  localparam int RxRoomWords = FIFO_DEPTH / 4 - 2;
+  localparam int HalfRoomBytes = 4 * (RxRoomWords / 2);
+  localparam int NumMixRounds = 3;
+  localparam int NumMixFrames = 14;
+  localparam int NumRunts = 40;
+  localparam int RuntGapPairs = 2;
+
+  logic [NumEvents-1:0] events;
+  logic [NumEvents-1:0] event_levels;
+  logic [NumEvents-1:0] sets;
+  time clk_rise;
+  time hclk_rise;
+  int event_cnt[NumEvents];
+  int event_age[NumEvents];
+  int set_cnt[NumEvents];
+  int event_cnt_was[NumEvents];
+  int set_cnt_was[NumEvents];
+  int line_frame_was = 0;
+  int min_event_clks = MinEventClks + 1;
+  int words_waiting = 0;
+  int good_tags[$];
+  int good_lens[$];
+  logic [31:0] exp_flags = '0;
+  logic [31:0] exp_full_cnt = '0;
+  logic [31:0] exp_bad_cnt = '0;
 
   logic clk = 0;
   logic hclk = 0;
@@ -183,6 +260,9 @@ module eth_mac_bench #(
   logic error;
   logic request_stall;
   logic rx_trigger;
+  logic irq_rx_done;
+  logic irq_tx_done;
+  logic irq_drop;
   logic bus_busy = 1'b0;
   logic phy_tx_en;
   logic [1:0] phy_txd;
@@ -261,6 +341,9 @@ module eth_mac_bench #(
       .error(error),
       .request_stall(request_stall),
       .rx_trigger(rx_trigger),
+      .irq_rx_done(irq_rx_done),
+      .irq_tx_done(irq_tx_done),
+      .irq_drop(irq_drop),
       .phy_tx_en(phy_tx_en),
       .phy_txd(phy_txd),
       .phy_crs_dv(phy_crs_dv),
@@ -321,6 +404,11 @@ module eth_mac_bench #(
     addr = reg_addr;
     #1 data = rdata;
     check("no stall", 32'({error, request_stall}), 32'(0));
+    if (reg_addr == FlagsAddr) begin
+      check("irq_rx_done", 32'(irq_rx_done), 32'((data & RxDoneFlag) != '0));
+      check("irq_tx_done", 32'(irq_tx_done), 32'((data & TxDoneFlag) != '0));
+      check("irq_drop", 32'(irq_drop), 32'((data & LostFlags) != '0));
+    end
     @(posedge hclk);
     #1 ren = 1'b0;
     bus_busy = 1'b0;
@@ -328,9 +416,9 @@ module eth_mac_bench #(
 
   task automatic write_ctrl();
     logic [31:0] data;
-    write_reg(CtrlAddr, 32'({1'b1, LOOPBACK, speed_100}));
+    write_reg(CtrlAddr, KeepAll | 32'({1'b1, LOOPBACK, speed_100}));
     read_reg(CtrlAddr, data);
-    check("ctrl readback", data, 32'({1'b1, LOOPBACK, speed_100}));
+    check("ctrl readback", data, KeepAll | 32'({1'b1, LOOPBACK, speed_100}));
     repeat (4) @(posedge clk);
   endtask  // Automatic
 
@@ -353,8 +441,16 @@ module eth_mac_bench #(
 
   task automatic check_idle();
     logic [31:0] data;
+    int num_good = 0;
+    int num_bad;
+    for (int i = 0; i < NUM_OUT; i++) num_good += int'(expect_mem[i][35]);
+    num_bad = NUM_FRAMES - num_good;
     read_reg(FlagsAddr, data);
-    check("flags", data, 32'(0));
+    check("flags", data, RxDoneFlag | TxDoneFlag | ((num_bad != 0) ? RxBadFlag : '0));
+    read_reg(RxBadCntAddr, data);
+    check("bad count", data, 32'(num_bad));
+    read_reg(RxFullCntAddr, data);
+    check("full count", data, 32'(0));
     read_reg(StatusAddr, data);
     check("status", data, 32'(5));
   endtask  // Automatic
@@ -407,6 +503,9 @@ module eth_mac_bench #(
 
   function automatic logic [31:0] test_word(input int tag, input int k);
     test_word = (32'(tag) * 32'h9E37_79B1) ^ (32'(k) * 32'h85EB_CA6B);
+    if (tag == BroadcastTag && k == 0) test_word = '1;
+    if (tag == BroadcastTag && k == 1) test_word |= 32'h0000_FFFF;
+    if (tag == ClearBitTag && k == 1) test_word[0] = 1'b0;
   endfunction
 
   function automatic int line_bytes(input int len);
@@ -419,7 +518,8 @@ module eth_mac_bench #(
 
   function automatic logic writable(input logic [31:0] reg_addr);
     writable = (reg_addr == CtrlAddr) || (reg_addr == ClearAddr) || (reg_addr == TxLenAddr) ||
-        (reg_addr == TxDataAddr) || (reg_addr == RxSkipAddr);
+        (reg_addr == TxDataAddr) || (reg_addr == RxSkipAddr) ||
+        (reg_addr == StationLowAddr) || (reg_addr == StationHighAddr);
   endfunction
 
   // Any enable and strobe
@@ -439,14 +539,16 @@ module eth_mac_bench #(
     bus_busy = 1'b0;
   endtask  // Automatic
 
+  // Line flags checked apart
   task automatic check_reg(input string name, input logic [31:0] reg_addr, input logic [31:0] exp);
     logic [31:0] data;
     read_reg(reg_addr, data);
+    if (reg_addr == FlagsAddr) data &= ~LineFlags;
     check(name, data, exp);
   endtask  // Automatic
 
   task automatic clear_flags();
-    write_reg(ClearAddr, 32'(3));
+    write_reg(ClearAddr, 32'(3) | LineFlags);
     check_reg("flags cleared", FlagsAddr, 32'(0));
   endtask  // Automatic
 
@@ -454,8 +556,8 @@ module eth_mac_bench #(
     repeat (SettleClks) @(posedge clk);
     @(posedge hclk);
     div = new_div;
-    write_reg(CtrlAddr, {28'($urandom), 1'b0, 1'b1, loop_on, new_div == 1});
-    check_reg("mode", CtrlAddr, 32'({1'b1, loop_on, new_div == 1}));
+    write_reg(CtrlAddr, {26'($urandom), 4'b1001, loop_on, new_div == 1});
+    check_reg("mode", CtrlAddr, KeepAll | 32'({1'b1, loop_on, new_div == 1}));
     repeat (4) @(posedge clk);
     @(posedge hclk);
   endtask  // Automatic
@@ -554,16 +656,16 @@ module eth_mac_bench #(
       near = CtrlAddr ^ (32'd1 << b);
       if (near != StatusAddr && near != FlagsAddr) check_reg("near ctrl", near, 32'(0));
       near = StatusAddr ^ (32'd1 << b);
-      if (near != CtrlAddr) check_reg("near status", near, 32'(0));
+      if (near != CtrlAddr && near != RxFullCntAddr) check_reg("near status", near, 32'(0));
       near = FlagsAddr ^ (32'd1 << b);
-      if (near != CtrlAddr) check_reg("near flags", near, 32'(0));
+      if (near != CtrlAddr && near != RxBadCntAddr) check_reg("near flags", near, 32'(0));
       near = RxDataAddr ^ (32'd1 << b);
       check_reg("near data", near, 32'(0));
       near = CtrlAddr ^ (32'd1 << b);
       if (!writable(near)) write_reg(near, 32'(2));
       near = ClearAddr ^ (32'd1 << b);
       if (!writable(near)) write_reg(near, 32'(3));
-      check_reg("ctrl kept", CtrlAddr, 32'(5));
+      check_reg("ctrl kept", CtrlAddr, KeepAll | 32'(5));
       check_reg("flags kept", FlagsAddr, 32'(1));
       check_reg("status kept", StatusAddr, 32'(7));
     end
@@ -574,7 +676,7 @@ module eth_mac_bench #(
       drive_bus(1'b0, 1'b0, 32'(4 * s), 32'(2), 4'hF);
       if (!s[0]) drive_bus(1'b1, 1'b0, CtrlAddr, 32'(2), 4'(s));
       if (!s[0]) drive_bus(1'b1, 1'b0, ClearAddr, 32'(3), 4'(s));
-      check_reg("ctrl strobes", CtrlAddr, 32'(5));
+      check_reg("ctrl strobes", CtrlAddr, KeepAll | 32'(5));
       check_reg("flags strobes", FlagsAddr, 32'(1));
     end
     drive_bus(1'b0, 1'b0, ClearAddr, 32'(3), 4'hF);
@@ -583,8 +685,8 @@ module eth_mac_bench #(
     check_reg("other flag", FlagsAddr, 32'(1));
     drive_bus(1'b1, 1'b0, ClearAddr, 32'(1), 4'h1);
     check_reg("low strobe", FlagsAddr, 32'(0));
-    for (int v = 15; v >= 0; v--) begin
-      drive_bus(1'b1, 1'b0, CtrlAddr, {28'($urandom), 4'(v)}, 4'h1);
+    for (int v = 63; v >= 0; v--) begin
+      drive_bus(1'b1, 1'b0, CtrlAddr, {26'($urandom), 6'(v)}, 4'h1);
       check_reg("ctrl values", CtrlAddr, 32'(v));
     end
 
@@ -820,7 +922,7 @@ module eth_mac_bench #(
     send_burst(34, 60);
     wait_line();
     check_reg("receive off after reset", StatusAddr, 32'(5));
-    write_reg(CtrlAddr, 32'(4));
+    write_reg(CtrlAddr, KeepAll | 32'(4));
     repeat (4) @(posedge clk);
     @(posedge hclk);
     send_burst(35, 60);
@@ -837,7 +939,7 @@ module eth_mac_bench #(
 
   task automatic peer_byte(input logic [7:0] data);
     for (int p = 0; p < PairsPerByte; p++) begin
-      @(negedge clk);
+      repeat (div) @(negedge clk);
       peer_crs_dv = 1'b1;
       peer_rxd = data[2*p+:2];
     end
@@ -845,27 +947,406 @@ module eth_mac_bench #(
 
   // Frame from other end
   task automatic peer_frame(input int tag, input int len);
+    peer_send(tag, len, 1'b0, 7, GapPairs);
+  endtask  // Automatic
+
+  task automatic peer_send(input int tag, input int len, input logic bad, input int preamble,
+                           input int gap);
     logic [31:0] crc = '1;
     logic [31:0] word;
     peer_on = 1'b1;
-    repeat (7) peer_byte(8'h55);
+    repeat (preamble) peer_byte(8'h55);
     peer_byte(8'hD5);
     for (int k = 0; k < len; k++) begin
       word = test_word(tag, k / 4) >> (8 * (k % 4));
       crc  = crc_byte(crc, word[7:0]);
       peer_byte(word[7:0]);
     end
-    crc = ~crc;
+    if (!bad) crc = ~crc;
     for (int k = 0; k < 4; k++) peer_byte(8'(crc >> (8 * k)));
-    @(negedge clk);
+    repeat (div) @(negedge clk);
     peer_crs_dv = 1'b0;
     peer_rxd = 2'b00;
-    repeat (GapPairs) @(negedge clk);
+    repeat (div * (gap - 1)) @(negedge clk);
+    if (gap == GapPairs) repeat (div) @(negedge clk);
     peer_on = 1'b0;
   endtask  // Automatic
 
+  // Known start for events
+  task automatic start_events();
+    wait_events();
+    clear_flags();
+    exp_flags = '0;
+    read_reg(RxFullCntAddr, exp_full_cnt);
+    read_reg(RxBadCntAddr, exp_bad_cnt);
+    for (int i = 0; i < NumEvents; i++) begin
+      event_cnt_was[i] = event_cnt[i];
+      set_cnt_was[i]   = set_cnt[i];
+    end
+    line_frame_was = line_frame;
+    check_events();
+  endtask  // Automatic
+
+  task automatic wait_events();
+    repeat (IdleWaitClks) @(posedge clk);
+    repeat (IdleWaitClks) @(posedge hclk);
+  endtask  // Automatic
+
+  // Exact flags and counters
+  task automatic check_events();
+    logic [31:0] data;
+    wait_events();
+    repeat (2) begin
+      read_reg(FlagsAddr, data);
+      check("event flags", data, exp_flags);
+      read_reg(RxFullCntAddr, data);
+      check("full count", data, exp_full_cnt);
+      read_reg(RxBadCntAddr, data);
+      check("bad count", data, exp_bad_cnt);
+    end
+    for (int i = 0; i < NumEvents; i++) begin
+      check("every event crossed", 32'(set_cnt[i] - set_cnt_was[i]),
+            32'(event_cnt[i] - event_cnt_was[i]));
+    end
+    check("one event each frame", 32'(event_cnt[TxDoneEvent] - event_cnt_was[TxDoneEvent]),
+          32'(line_frame - line_frame_was));
+  endtask  // Automatic
+
+  // Each flag alone
+  task automatic clear_events();
+    for (int i = 0; i < 32; i++) begin
+      if (exp_flags[i]) begin
+        write_reg(ClearAddr, 32'd1 << i);
+        exp_flags[i] = 1'b0;
+        check_events();
+      end
+    end
+  endtask  // Automatic
+
+  // Unread words fill FIFO
+  task automatic expect_frame(input int tag, input int len, input logic bad);
+    int num_words = (len + 3) / 4;
+    if (words_waiting + num_words > RxRoomWords) begin
+      exp_flags |= RxFullFlag;
+      exp_full_cnt++;
+    end else if (bad || len < PadToBytes) begin
+      exp_flags |= RxBadFlag;
+      exp_bad_cnt++;
+    end else begin
+      exp_flags |= RxDoneFlag;
+      words_waiting += num_words + ((words_waiting == 0) ? 0 : 1);
+      good_tags.push_back(tag);
+      good_lens.push_back(len);
+    end
+  endtask  // Automatic
+
+  task automatic receive_frame(input int tag, input int len, input logic bad);
+    expect_frame(tag, len, bad);
+    peer_send(tag, len, bad, 7, GapPairs);
+    check_events();
+  endtask  // Automatic
+
+  task automatic read_good_frames();
+    while (good_tags.size() != 0) read_burst(good_tags.pop_front(), good_lens.pop_front());
+    words_waiting = 0;
+    wait_events();
+    check_reg("good frames read", StatusAddr, 32'(5));
+  endtask  // Automatic
+
+  // Good bad and full
+  task automatic test_event_mix();
+    int len;
+    for (int r = 0; r < NumMixRounds; r++) begin
+      for (int f = 0; f < NumMixFrames; f++) begin
+        len = $urandom_range(MaxLenBytes - 4, PadToBytes);
+        if (2'($urandom) == 2'd0) len = $urandom_range(PadToBytes - 1, 1);
+        receive_frame(300 + f, len, 2'($urandom) == 2'd0);
+        if (1'($urandom)) clear_events();
+      end
+      clear_events();
+      read_good_frames();
+    end
+  endtask  // Automatic
+
+  // Closest events possible
+  task automatic test_event_runts();
+    for (int f = 0; f < NumRunts; f++) begin
+      expect_frame(320, 1, 1'b1);
+      peer_send(320, 1, 1'b1, 0, RuntGapPairs);
+    end
+    check_events();
+  endtask  // Automatic
+
+  // Last word fits exactly
+  task automatic test_event_room();
+    receive_frame(321, HalfRoomBytes, 1'b0);
+    receive_frame(322, HalfRoomBytes + 1, 1'b0);
+    check("full by one word", exp_flags, RxDoneFlag | RxFullFlag);
+    clear_events();
+    receive_frame(323, HalfRoomBytes + 1, 1'b1);
+    check("full beats bad", exp_flags, RxFullFlag);
+    clear_events();
+    receive_frame(324, HalfRoomBytes, 1'b0);
+    check("last word fits", exp_flags, RxDoneFlag);
+    clear_events();
+    test_event_runts();
+    check("runts find no room", exp_flags, RxFullFlag);
+    clear_events();
+    read_good_frames();
+    test_event_runts();
+    check("runts are bad", exp_flags, RxBadFlag);
+    check("closest events", 32'(min_event_clks), 32'(MinEventClks));
+    clear_events();
+  endtask  // Automatic
+
+  // Receive off raises nothing
+  task automatic test_event_off();
+    set_receive(1'b0);
+    repeat (4) @(posedge clk);
+    for (int i = 0; i < 4; i++) peer_send(330, i[0] ? 70 : 20, i[1], 7, GapPairs);
+    peer_send(330, MaxLenBytes, 1'b0, 7, GapPairs);
+    check_events();
+    fork
+      peer_frame(331, 100);
+      begin
+        repeat (FirstWordClks) @(posedge clk);
+        @(posedge hclk);
+        set_receive(1'b1);
+      end
+    join
+    check_events();
+    receive_frame(332, 100, 1'b0);
+    receive_frame(333, 100, 1'b1);
+    clear_events();
+    read_good_frames();
+  endtask  // Automatic
+
+  // First word decides
+  task automatic receive_then_off(input int tag, input int len, input logic bad);
+    expect_frame(tag, len, bad);
+    fork
+      peer_send(tag, len, bad, 7, GapPairs);
+      begin
+        repeat (FirstWordClks) @(posedge clk);
+        @(posedge hclk);
+        set_receive(1'b0);
+      end
+    join
+    check_events();
+    peer_frame(334, 100);
+    check_events();
+    set_receive(1'b1);
+    repeat (4) @(posedge clk);
+    @(posedge hclk);
+  endtask  // Automatic
+
+  task automatic test_event_turned_off();
+    receive_then_off(335, HalfRoomBytes, 1'b0);
+    check("good then off", exp_flags, RxDoneFlag);
+    clear_events();
+    receive_then_off(336, HalfRoomBytes + 1, 1'b0);
+    check("full then off", exp_flags, RxFullFlag);
+    clear_events();
+    receive_then_off(337, 100, 1'b1);
+    check("bad then off", exp_flags, RxBadFlag);
+    clear_events();
+    read_good_frames();
+  endtask  // Automatic
+
+  task automatic test_event_slow_line();
+    receive_frame(341, HalfRoomBytes, 1'b0);
+    check("slow line good", exp_flags, RxDoneFlag);
+    clear_events();
+    receive_frame(342, HalfRoomBytes + 1, 1'b0);
+    check("slow line full", exp_flags, RxFullFlag);
+    clear_events();
+    receive_frame(343, 100, 1'b1);
+    check("slow line bad", exp_flags, RxBadFlag);
+    clear_events();
+    read_good_frames();
+  endtask  // Automatic
+
+  // Set after last bit
+  task automatic test_event_sent(input int num_frames);
+    logic [31:0] data;
+    int frame_was = line_frame;
+    write_reg(CtrlAddr, 32'(div == 1));
+    repeat (4) @(posedge clk);
+    @(posedge hclk);
+    for (int i = 0; i < num_frames; i++) send_burst(340, 1 + 30 * i);
+    while (line_frame == frame_was) begin
+      read_reg(FlagsAddr, data);
+      if (line_frame == frame_was) check("not sent yet", data, 32'(0));
+    end
+    exp_flags = TxDoneFlag;
+    wait_line();
+    check_events();
+    clear_events();
+  endtask  // Automatic
+
+  // Sent frame comes back
+  task automatic raise_every_event();
+    receive_frame(350, HalfRoomBytes, 1'b0);
+    receive_frame(351, HalfRoomBytes + 1, 1'b0);
+    receive_frame(352, 100, 1'b1);
+    expect_frame(353, 60, 1'b0);
+    send_burst(353, 60);
+    wait_line();
+    exp_flags |= TxDoneFlag;
+    check("every event raised", exp_flags, LineFlags);
+    check_events();
+  endtask  // Automatic
+
+  // Line reset keeps flags
+  task automatic test_event_line_reset(input logic flags_set);
+    raise_every_event();
+    if (!flags_set) clear_events();
+    len_queue.push_back(200);
+    write_burst(354, 200, 50);
+    wait (phy_tx_en);
+    if (flags_set) repeat (FirstWordClks) @(posedge clk);
+    #1 rst_n = 1'b0;
+    repeat (5) @(posedge clk);
+    @(posedge hclk);
+    check_events();
+    @(posedge clk);
+    #1 rst_n = 1'b1;
+    @(posedge hclk);
+    good_tags.delete();
+    good_lens.delete();
+    words_waiting = 0;
+    wait_status(2, 1'b1);
+    check_events();
+    clear_events();
+  endtask  // Automatic
+
+  task automatic test_event_host_reset();
+    raise_every_event();
+    #1 hrst_n = 1'b0;
+    repeat (2) @(posedge hclk);
+    exp_flags = '0;
+    exp_full_cnt = '0;
+    exp_bad_cnt = '0;
+    good_tags.delete();
+    good_lens.delete();
+    words_waiting = 0;
+    check_events();
+    #1 hrst_n = 1'b1;
+    wait_status(2, 1'b1);
+    check_events();
+    set_mode(1'b0, 1);
+  endtask  // Automatic
+
+  function automatic logic [47:0] tag_addr(input int tag);
+    tag_addr = {16'(test_word(tag, 1)), test_word(tag, 0)};
+  endfunction
+
+  task automatic set_filter(input logic [47:0] new_addr, input logic all_multi,
+                            input logic promisc);
+    write_reg(CtrlAddr, 32'(div == 1));
+    write_reg(StationLowAddr, new_addr[31:0]);
+    write_reg(StationHighAddr, 32'(new_addr[47:32]));
+    write_reg(CtrlAddr, 32'({promisc, all_multi, 3'b010, div == 1}));
+    check_reg("station low", StationLowAddr, new_addr[31:0]);
+    check_reg("station high", StationHighAddr, 32'(new_addr[47:32]));
+    repeat (4) @(posedge clk);
+    @(posedge hclk);
+  endtask  // Automatic
+
+  // No flag or count
+  task automatic reject_frame(input int tag, input int len, input logic bad);
+    peer_send(tag, len, bad, 7, GapPairs);
+    check_events();
+  endtask  // Automatic
+
+  task automatic test_filter_rules();
+    for (int i = 0; i < 4; i++) begin
+      set_filter(tag_addr(StationTag), i[0], i[1]);
+      receive_frame(StationTag, 100, 1'b0);
+      receive_frame(StationTag, 100, 1'b1);
+      receive_frame(BroadcastTag, 64, 1'b0);
+      if (i[0] || i[1]) receive_frame(GroupTag, 70, 1'b0);
+      else reject_frame(GroupTag, 70, 1'b0);
+      if (i[1]) receive_frame(StationTag + 2, 90, 1'b0);
+      else reject_frame(StationTag + 2, 90, 1'b0);
+      receive_frame(StationTag, 61, 1'b0);
+      clear_events();
+      read_good_frames();
+    end
+  endtask  // Automatic
+
+  // One address bit wrong
+  task automatic test_filter_bits();
+    for (int b = 0; b < 48; b++) begin
+      set_filter(tag_addr(StationTag) ^ (48'd1 << b), 1'b0, 1'b0);
+      reject_frame(StationTag, 64, 1'b0);
+    end
+  endtask  // Automatic
+
+  // Every bit both ways
+  task automatic test_filter_addrs();
+    for (int i = 1; i <= NumFilterAddrs; i++) begin
+      set_filter(tag_addr(StationTag + 2 * i), 1'b0, 1'b0);
+      receive_frame(StationTag + 2 * i, 64, 1'b0);
+      reject_frame(StationTag, 64, 1'b0);
+      reject_frame(GroupTag, 64, 1'b0);
+      clear_events();
+      read_good_frames();
+    end
+  endtask  // Automatic
+
+  // Rejected bad and full
+  task automatic test_filter_drops();
+    set_filter(tag_addr(StationTag), 1'b0, 1'b0);
+    reject_frame(StationTag + 2, 100, 1'b1);
+    reject_frame(StationTag + 2, 30, 1'b0);
+    receive_frame(StationTag, 30, 1'b0);
+    receive_frame(StationTag, HalfRoomBytes, 1'b0);
+    reject_frame(StationTag + 2, MaxLenBytes, 1'b0);
+    reject_frame(StationTag + 2, MaxLenBytes, 1'b1);
+    receive_frame(StationTag, MaxLenBytes, 1'b0);
+    receive_frame(StationTag, 64, 1'b0);
+    clear_events();
+    read_good_frames();
+  endtask  // Automatic
+
+  task automatic test_filter();
+    set_mode(1'b0, 10);
+    test_filter_rules();
+    set_mode(1'b0, 1);
+    test_filter_rules();
+    test_filter_bits();
+    test_filter_addrs();
+    test_filter_drops();
+    set_mode(1'b0, 1);
+  endtask  // Automatic
+
+  task automatic test_events();
+    set_mode(1'b0, 10);
+    start_events();
+    test_event_sent(1);
+    set_mode(1'b0, 10);
+    test_event_slow_line();
+    set_mode(1'b0, 1);
+    for (int i = 1; i < 4; i++) test_event_sent(i);
+    set_mode(1'b0, 1);
+    test_event_mix();
+    test_event_room();
+    test_event_off();
+    test_event_turned_off();
+    test_filter();
+    for (int i = 0; i < 2; i++) begin
+      test_event_line_reset(i[0]);
+      test_event_host_reset();
+    end
+    raise_every_event();
+    clear_events();
+    read_good_frames();
+    check_quiet(32'(0));
+  endtask  // Automatic
+
   task automatic set_receive(input logic receive_on);
-    write_reg(CtrlAddr, 32'({receive_on, 2'b01}));
+    write_reg(CtrlAddr, KeepAll | 32'({receive_on, 2'b01}));
   endtask  // Automatic
 
   // Change while receiving
@@ -938,7 +1419,7 @@ module eth_mac_bench #(
   endtask  // Automatic
 
   task automatic set_trigger(input logic trigger_on);
-    write_reg(CtrlAddr, 32'({trigger_on, 3'b101}));
+    write_reg(CtrlAddr, KeepAll | 32'({trigger_on, 3'b101}));
   endtask  // Automatic
 
   task automatic check_pulses(input string name, input int first_cnt, input int exp);
@@ -1159,7 +1640,7 @@ module eth_mac_bench #(
     logic [31:0] ctrl;
     @(posedge hclk);
     repeat (HoldPolls) begin
-      ctrl = 32'(4'($urandom));
+      ctrl = 32'(6'($urandom));
       check_reg("status in reset", StatusAddr, 32'(0));
       check_reg("data in reset", RxDataAddr, 32'(0));
       write_reg(CtrlAddr, ctrl);
@@ -1172,7 +1653,7 @@ module eth_mac_bench #(
     write_reg(TxDataAddr, 32'(7));
     check_reg("word in reset", FlagsAddr, 32'(1));
     clear_flags();
-    write_reg(CtrlAddr, 32'(5));
+    write_reg(CtrlAddr, KeepAll | 32'(5));
     reset_rounds++;
   endtask  // Automatic
 
@@ -1183,7 +1664,7 @@ module eth_mac_bench #(
     wait_status(0, 1'b1);
     wait_status(2, 1'b1);
     check_reg("empty after reset", StatusAddr, 32'(5));
-    write_reg(CtrlAddr, 32'(5));
+    write_reg(CtrlAddr, KeepAll | 32'(5));
     repeat (4) @(posedge clk);
     @(posedge hclk);
     send_burst(tag, len);
@@ -1202,7 +1683,7 @@ module eth_mac_bench #(
   // Received frame stays unread
   task automatic fill_before_reset(input int tag, input logic sending);
     div = 1;
-    write_reg(CtrlAddr, 32'(5));
+    write_reg(CtrlAddr, KeepAll | 32'(5));
     wait_status(0, 1'b1);
     send_burst(tag, 80);
     wait_line();
@@ -1280,7 +1761,7 @@ module eth_mac_bench #(
     @(posedge clk);
     #1 rst_n = 1'b1;
     @(posedge hclk);
-    check_reg("ctrl kept", CtrlAddr, 32'(5));
+    check_reg("ctrl kept", CtrlAddr, KeepAll | 32'(5));
   endtask  // Automatic
 
   task automatic do_host_reset();
@@ -1387,9 +1868,14 @@ module eth_mac_bench #(
     auto_read = 1'b0;
     directed_checks = -checks;
     repeat (ReaderClks) @(posedge hclk);
-    if (!LOOPBACK && !COLD_START) begin
+    if (!LOOPBACK && !COLD_START && !EVENTS_ONLY) begin
       test_tx_idle(10, NumSlowHandovers);
       test_tx_idle(1, NumHandovers);
+    end
+    if (!LOOPBACK && !COLD_START) begin
+      event_checks = -checks;
+      test_events();
+      event_checks += checks;
     end
     if (!LOOPBACK && !COLD_START && !IDLE_ONLY) begin
       test_decode();
@@ -1459,6 +1945,48 @@ module eth_mac_bench #(
     trigger_en_q <= dut.rx_trigger_en;
     rx_valid_q <= dut.rx_valid;
     host_rst_q <= dut.host_rst_n;
+  end
+
+  assign events = {
+    dut.u_rx_bad_sync.src_pulse,
+    dut.u_rx_full_sync.src_pulse,
+    dut.u_tx_done_sync.src_pulse,
+    dut.u_rx_done_sync.src_pulse
+  };
+  assign event_levels = {
+    dut.u_rx_bad_sync.src_level,
+    dut.u_rx_full_sync.src_level,
+    dut.u_tx_done_sync.src_level,
+    dut.u_rx_done_sync.src_level
+  };
+  assign sets = {
+    dut.u_rx_bad_sync.dst_pulse,
+    dut.u_rx_full_sync.dst_pulse,
+    dut.u_tx_done_sync.dst_pulse,
+    dut.u_rx_done_sync.dst_pulse
+  };
+
+  // Rising edges only
+  always @(posedge clk) clk_rise = $time;
+  always @(posedge hclk) hclk_rise = $time;
+  always @(event_levels) check("level edge", 32'($time - clk_rise), 32'(0));
+  always @(sets) check("pulse edge", 32'($time - hclk_rise), 32'(0));
+
+  // One clock per event
+  always @(posedge clk) begin
+    for (int i = 0; i < NumEvents; i++) begin
+      if (events[i] === 1'b1) begin
+        check("event spacing", 32'(event_age[i] >= MinEventClks), 32'(1));
+        if (event_age[i] < min_event_clks) min_event_clks = event_age[i];
+        event_age[i] = 0;
+        event_cnt[i]++;
+      end
+      event_age[i]++;
+    end
+  end
+
+  always @(posedge hclk) begin
+    for (int i = 0; i < NumEvents; i++) if (sets[i] === 1'b1) set_cnt[i]++;
   end
 
   always @(posedge clk) begin
