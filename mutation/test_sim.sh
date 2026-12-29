@@ -8,7 +8,7 @@ shift 2
 ln -sfn $PRJDIR/tb tb
 bash $SCRIPTS/create_mutated.sh -o mutated.il
 
-export="read_rtlil mutated.il; chformal -remove; delete t:\$any* t:\$all*; delete -port A:top/o:f_*;"
+export="read_rtlil mutated.il; chformal -remove; delete t:\$any* t:\$all* t:\$ff; delete -port A:top/o:f_*;"
 if [ $# -eq 0 ]; then
   yosys -ql export.log -p "$export rename -top $mod; write_verilog -noattr mutated.v"
 elif [ $mod = eth_mac ]; then

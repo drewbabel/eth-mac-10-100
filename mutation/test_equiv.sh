@@ -5,7 +5,7 @@ echo "1 ERROR" > output.txt
 unset PYTHONEXECUTABLE
 bash $SCRIPTS/create_mutated.sh -o mutated.il
 sed "/connect .EN 1'x/s/x/1/" mutated.il > fixed.il && mv fixed.il mutated.il
-prepare="chformal -remove; delete t:\$any* t:\$all*; delete -port A:top/o:f_*"
+prepare="chformal -remove; delete t:\$any* t:\$all* t:\$ff; delete -port A:top/o:f_*"
 cut=$(printf '%s\n' "$@" | sed -n 's/^cut //p')
 if [ -n "$cut" ]; then
   prepare="$prepare; setattr -mod -set blackbox 1 A:hdlname=$cut; flatten -separator _; opt_clean; expose -evert -sep _ t:*$cut"
@@ -47,8 +47,16 @@ outputs=$(ports output 'gold_[a-z_0-9]*' | cut -d' ' -f1 | sed 's/^gold_//')
   echo '    if (step_cnt < 8) begin'
   for port in $clocks; do echo "      assume ($port == phase);"; done
   for port in $resets; do echo "      assume (!$port);"; done
-  echo '    end else assert (same);'
+  if [ $(echo $clocks | wc -w) -eq 1 ]; then
+    echo '    end else if (!phase) assert (same);'
+  else
+    echo '    end else assert (same);'
+  fi
   echo '  end'
+  if [ $(echo $clocks | wc -w) -eq 1 ]; then
+    declare_ports input 'in_[a-z_0-9]*' 'logic' | grep -vE " ($clocks);" | sed -E \
+      's/^  logic (.*) (in_.*);/  logic \1 last_\2; always @(posedge step) last_\2 <= \2; always @* if (!phase) assume (\2 == last_\2);/'
+  fi
   printf '%s\n' "$@" | sed -nE \
     -e 's/^assume (.*)/  always @* assume (\1);/p' \
     -e 's/^hold (.*) while (.*)/  logic held = 0; logic [63:0] last; \
@@ -63,8 +71,8 @@ aiger="opt_clean; simplemap; techmap; setundef -zero; dffunmap; aigmap; opt_clea
   write_aiger -I -B -zinit -no-startoffset equiv.aig"
 one_clock="select -set registers t:\$*ff* t:\$*latch* %u
   select -assert-none @registers w:step %co1:+[CLK] r:CLK_POLARITY>0 %i %d; async2sync"
-sed -E "s/^  \(.*\) logic \[1-1:0\] ($clocks);/  wire \1 = step;/; /($clocks) == phase/d" equiv.sv |
-  sed 's/(\* gclk \*) //' > one_clock.sv
+sed -E "s/^  \(.*\) logic \[1-1:0\] ($clocks);/  wire \1 = step;/; /($clocks) == phase/d; / last_in_/d" equiv.sv |
+  sed -e 's/(\* gclk \*) //' -e 's/if (!phase) assert/assert/' > one_clock.sv
 if [ $(echo $clocks | wc -w) -ne 1 ] ||
   ! yosys -ql equiv.log -p "read -formal one_clock.sv; $prepare; $one_clock; $aiger"; then
   yosys -ql equiv.log -p "read -formal equiv.sv; $prepare; clk2fflogic; formalff -ff2anyinit; $aiger"

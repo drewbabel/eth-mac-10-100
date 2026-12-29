@@ -1,0 +1,12 @@
+[script]
+read -formal rtl/addr_filter.sv
+hierarchy -check -top addr_filter
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh addr_filter addr_filter_tb
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh addr_filter prove cover
