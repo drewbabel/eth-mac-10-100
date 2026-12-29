@@ -201,6 +201,16 @@ module eth_mac_bench #(
   localparam logic [31:0] RxFullCntAddr = 32'h24;
   localparam logic [31:0] RxBadCntAddr = 32'h28;
 
+  localparam logic [31:0] StationLowAddr = 32'h2C;
+  localparam logic [31:0] StationHighAddr = 32'h30;
+
+  localparam logic [31:0] KeepAll = 32'h20;  // Promiscuous bit
+  localparam int BroadcastTag = 501;
+  localparam int StationTag = 340;  // Even tags are unicast
+  localparam int GroupTag = 341;
+  localparam int NumFilterAddrs = 16;
+  localparam int ClearBitTag = 342;  // Address bit 32 clear
+
   localparam logic [31:0] RxDoneFlag = 32'h04;
   localparam logic [31:0] TxDoneFlag = 32'h08;
   localparam logic [31:0] RxFullFlag = 32'h10;
@@ -406,9 +416,9 @@ module eth_mac_bench #(
 
   task automatic write_ctrl();
     logic [31:0] data;
-    write_reg(CtrlAddr, 32'({1'b1, LOOPBACK, speed_100}));
+    write_reg(CtrlAddr, KeepAll | 32'({1'b1, LOOPBACK, speed_100}));
     read_reg(CtrlAddr, data);
-    check("ctrl readback", data, 32'({1'b1, LOOPBACK, speed_100}));
+    check("ctrl readback", data, KeepAll | 32'({1'b1, LOOPBACK, speed_100}));
     repeat (4) @(posedge clk);
   endtask  // Automatic
 
@@ -493,6 +503,9 @@ module eth_mac_bench #(
 
   function automatic logic [31:0] test_word(input int tag, input int k);
     test_word = (32'(tag) * 32'h9E37_79B1) ^ (32'(k) * 32'h85EB_CA6B);
+    if (tag == BroadcastTag && k == 0) test_word = '1;
+    if (tag == BroadcastTag && k == 1) test_word |= 32'h0000_FFFF;
+    if (tag == ClearBitTag && k == 1) test_word[0] = 1'b0;
   endfunction
 
   function automatic int line_bytes(input int len);
@@ -505,7 +518,8 @@ module eth_mac_bench #(
 
   function automatic logic writable(input logic [31:0] reg_addr);
     writable = (reg_addr == CtrlAddr) || (reg_addr == ClearAddr) || (reg_addr == TxLenAddr) ||
-        (reg_addr == TxDataAddr) || (reg_addr == RxSkipAddr);
+        (reg_addr == TxDataAddr) || (reg_addr == RxSkipAddr) ||
+        (reg_addr == StationLowAddr) || (reg_addr == StationHighAddr);
   endfunction
 
   // Any enable and strobe
@@ -542,8 +556,8 @@ module eth_mac_bench #(
     repeat (SettleClks) @(posedge clk);
     @(posedge hclk);
     div = new_div;
-    write_reg(CtrlAddr, {28'($urandom), 1'b0, 1'b1, loop_on, new_div == 1});
-    check_reg("mode", CtrlAddr, 32'({1'b1, loop_on, new_div == 1}));
+    write_reg(CtrlAddr, {26'($urandom), 4'b1001, loop_on, new_div == 1});
+    check_reg("mode", CtrlAddr, KeepAll | 32'({1'b1, loop_on, new_div == 1}));
     repeat (4) @(posedge clk);
     @(posedge hclk);
   endtask  // Automatic
@@ -651,7 +665,7 @@ module eth_mac_bench #(
       if (!writable(near)) write_reg(near, 32'(2));
       near = ClearAddr ^ (32'd1 << b);
       if (!writable(near)) write_reg(near, 32'(3));
-      check_reg("ctrl kept", CtrlAddr, 32'(5));
+      check_reg("ctrl kept", CtrlAddr, KeepAll | 32'(5));
       check_reg("flags kept", FlagsAddr, 32'(1));
       check_reg("status kept", StatusAddr, 32'(7));
     end
@@ -662,7 +676,7 @@ module eth_mac_bench #(
       drive_bus(1'b0, 1'b0, 32'(4 * s), 32'(2), 4'hF);
       if (!s[0]) drive_bus(1'b1, 1'b0, CtrlAddr, 32'(2), 4'(s));
       if (!s[0]) drive_bus(1'b1, 1'b0, ClearAddr, 32'(3), 4'(s));
-      check_reg("ctrl strobes", CtrlAddr, 32'(5));
+      check_reg("ctrl strobes", CtrlAddr, KeepAll | 32'(5));
       check_reg("flags strobes", FlagsAddr, 32'(1));
     end
     drive_bus(1'b0, 1'b0, ClearAddr, 32'(3), 4'hF);
@@ -671,8 +685,8 @@ module eth_mac_bench #(
     check_reg("other flag", FlagsAddr, 32'(1));
     drive_bus(1'b1, 1'b0, ClearAddr, 32'(1), 4'h1);
     check_reg("low strobe", FlagsAddr, 32'(0));
-    for (int v = 15; v >= 0; v--) begin
-      drive_bus(1'b1, 1'b0, CtrlAddr, {28'($urandom), 4'(v)}, 4'h1);
+    for (int v = 63; v >= 0; v--) begin
+      drive_bus(1'b1, 1'b0, CtrlAddr, {26'($urandom), 6'(v)}, 4'h1);
       check_reg("ctrl values", CtrlAddr, 32'(v));
     end
 
@@ -908,7 +922,7 @@ module eth_mac_bench #(
     send_burst(34, 60);
     wait_line();
     check_reg("receive off after reset", StatusAddr, 32'(5));
-    write_reg(CtrlAddr, 32'(4));
+    write_reg(CtrlAddr, KeepAll | 32'(4));
     repeat (4) @(posedge clk);
     @(posedge hclk);
     send_burst(35, 60);
@@ -1223,6 +1237,90 @@ module eth_mac_bench #(
     set_mode(1'b0, 1);
   endtask  // Automatic
 
+  function automatic logic [47:0] tag_addr(input int tag);
+    tag_addr = {16'(test_word(tag, 1)), test_word(tag, 0)};
+  endfunction
+
+  task automatic set_filter(input logic [47:0] new_addr, input logic all_multi,
+                            input logic promisc);
+    write_reg(CtrlAddr, 32'(div == 1));
+    write_reg(StationLowAddr, new_addr[31:0]);
+    write_reg(StationHighAddr, 32'(new_addr[47:32]));
+    write_reg(CtrlAddr, 32'({promisc, all_multi, 3'b010, div == 1}));
+    check_reg("station low", StationLowAddr, new_addr[31:0]);
+    check_reg("station high", StationHighAddr, 32'(new_addr[47:32]));
+    repeat (4) @(posedge clk);
+    @(posedge hclk);
+  endtask  // Automatic
+
+  // No flag or count
+  task automatic reject_frame(input int tag, input int len, input logic bad);
+    peer_send(tag, len, bad, 7, GapPairs);
+    check_events();
+  endtask  // Automatic
+
+  task automatic test_filter_rules();
+    for (int i = 0; i < 4; i++) begin
+      set_filter(tag_addr(StationTag), i[0], i[1]);
+      receive_frame(StationTag, 100, 1'b0);
+      receive_frame(StationTag, 100, 1'b1);
+      receive_frame(BroadcastTag, 64, 1'b0);
+      if (i[0] || i[1]) receive_frame(GroupTag, 70, 1'b0);
+      else reject_frame(GroupTag, 70, 1'b0);
+      if (i[1]) receive_frame(StationTag + 2, 90, 1'b0);
+      else reject_frame(StationTag + 2, 90, 1'b0);
+      receive_frame(StationTag, 61, 1'b0);
+      clear_events();
+      read_good_frames();
+    end
+  endtask  // Automatic
+
+  // One address bit wrong
+  task automatic test_filter_bits();
+    for (int b = 0; b < 48; b++) begin
+      set_filter(tag_addr(StationTag) ^ (48'd1 << b), 1'b0, 1'b0);
+      reject_frame(StationTag, 64, 1'b0);
+    end
+  endtask  // Automatic
+
+  // Every bit both ways
+  task automatic test_filter_addrs();
+    for (int i = 1; i <= NumFilterAddrs; i++) begin
+      set_filter(tag_addr(StationTag + 2 * i), 1'b0, 1'b0);
+      receive_frame(StationTag + 2 * i, 64, 1'b0);
+      reject_frame(StationTag, 64, 1'b0);
+      reject_frame(GroupTag, 64, 1'b0);
+      clear_events();
+      read_good_frames();
+    end
+  endtask  // Automatic
+
+  // Rejected bad and full
+  task automatic test_filter_drops();
+    set_filter(tag_addr(StationTag), 1'b0, 1'b0);
+    reject_frame(StationTag + 2, 100, 1'b1);
+    reject_frame(StationTag + 2, 30, 1'b0);
+    receive_frame(StationTag, 30, 1'b0);
+    receive_frame(StationTag, HalfRoomBytes, 1'b0);
+    reject_frame(StationTag + 2, MaxLenBytes, 1'b0);
+    reject_frame(StationTag + 2, MaxLenBytes, 1'b1);
+    receive_frame(StationTag, MaxLenBytes, 1'b0);
+    receive_frame(StationTag, 64, 1'b0);
+    clear_events();
+    read_good_frames();
+  endtask  // Automatic
+
+  task automatic test_filter();
+    set_mode(1'b0, 10);
+    test_filter_rules();
+    set_mode(1'b0, 1);
+    test_filter_rules();
+    test_filter_bits();
+    test_filter_addrs();
+    test_filter_drops();
+    set_mode(1'b0, 1);
+  endtask  // Automatic
+
   task automatic test_events();
     set_mode(1'b0, 10);
     start_events();
@@ -1236,6 +1334,7 @@ module eth_mac_bench #(
     test_event_room();
     test_event_off();
     test_event_turned_off();
+    test_filter();
     for (int i = 0; i < 2; i++) begin
       test_event_line_reset(i[0]);
       test_event_host_reset();
@@ -1247,7 +1346,7 @@ module eth_mac_bench #(
   endtask  // Automatic
 
   task automatic set_receive(input logic receive_on);
-    write_reg(CtrlAddr, 32'({receive_on, 2'b01}));
+    write_reg(CtrlAddr, KeepAll | 32'({receive_on, 2'b01}));
   endtask  // Automatic
 
   // Change while receiving
@@ -1320,7 +1419,7 @@ module eth_mac_bench #(
   endtask  // Automatic
 
   task automatic set_trigger(input logic trigger_on);
-    write_reg(CtrlAddr, 32'({trigger_on, 3'b101}));
+    write_reg(CtrlAddr, KeepAll | 32'({trigger_on, 3'b101}));
   endtask  // Automatic
 
   task automatic check_pulses(input string name, input int first_cnt, input int exp);
@@ -1541,7 +1640,7 @@ module eth_mac_bench #(
     logic [31:0] ctrl;
     @(posedge hclk);
     repeat (HoldPolls) begin
-      ctrl = 32'(4'($urandom));
+      ctrl = 32'(6'($urandom));
       check_reg("status in reset", StatusAddr, 32'(0));
       check_reg("data in reset", RxDataAddr, 32'(0));
       write_reg(CtrlAddr, ctrl);
@@ -1554,7 +1653,7 @@ module eth_mac_bench #(
     write_reg(TxDataAddr, 32'(7));
     check_reg("word in reset", FlagsAddr, 32'(1));
     clear_flags();
-    write_reg(CtrlAddr, 32'(5));
+    write_reg(CtrlAddr, KeepAll | 32'(5));
     reset_rounds++;
   endtask  // Automatic
 
@@ -1565,7 +1664,7 @@ module eth_mac_bench #(
     wait_status(0, 1'b1);
     wait_status(2, 1'b1);
     check_reg("empty after reset", StatusAddr, 32'(5));
-    write_reg(CtrlAddr, 32'(5));
+    write_reg(CtrlAddr, KeepAll | 32'(5));
     repeat (4) @(posedge clk);
     @(posedge hclk);
     send_burst(tag, len);
@@ -1584,7 +1683,7 @@ module eth_mac_bench #(
   // Received frame stays unread
   task automatic fill_before_reset(input int tag, input logic sending);
     div = 1;
-    write_reg(CtrlAddr, 32'(5));
+    write_reg(CtrlAddr, KeepAll | 32'(5));
     wait_status(0, 1'b1);
     send_burst(tag, 80);
     wait_line();
@@ -1662,7 +1761,7 @@ module eth_mac_bench #(
     @(posedge clk);
     #1 rst_n = 1'b1;
     @(posedge hclk);
-    check_reg("ctrl kept", CtrlAddr, 32'(5));
+    check_reg("ctrl kept", CtrlAddr, KeepAll | 32'(5));
   endtask  // Automatic
 
   task automatic do_host_reset();
