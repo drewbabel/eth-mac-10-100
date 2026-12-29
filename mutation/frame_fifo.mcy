@@ -1,0 +1,14 @@
+[script]
+read -sv rtl/synchronizer.sv
+read -sv rtl/fifomem.sv
+read -sv rtl/frame_fifo.sv
+hierarchy -check -top frame_fifo -chparam WIDTH 32 -chparam DEPTH 512 -chparam LEN_ENTRIES 1
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh frame_fifo frame_fifo_tb WIDTH=32 DEPTH=512 LEN_ENTRIES=1
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh "cut fifomem" "u_mem_full when gold_u_mem_wr_en" "u_mem_wr_addr when gold_u_mem_wr_en && !gold_u_mem_full" "u_mem_wr_data when gold_u_mem_wr_en && !gold_u_mem_full" "u_mem_rd_addr when gold_u_mem_rd_en && !gold_u_mem_empty"
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh frame_fifo

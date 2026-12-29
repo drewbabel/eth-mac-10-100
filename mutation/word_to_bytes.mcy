@@ -1,0 +1,12 @@
+[script]
+read -formal rtl/word_to_bytes.sv
+hierarchy -check -top word_to_bytes
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh word_to_bytes word_to_bytes_tb
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh "byte_data when gold_byte_valid" "byte_last when gold_byte_valid"
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh word_to_bytes prove cover

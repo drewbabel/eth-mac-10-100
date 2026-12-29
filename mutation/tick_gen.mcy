@@ -1,0 +1,12 @@
+[script]
+read -sv rtl/tick_gen.sv
+hierarchy -check -top tick_gen -chparam DIVISOR 10
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh tick_gen tick_gen_tb DIVISOR=10
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh tick_gen

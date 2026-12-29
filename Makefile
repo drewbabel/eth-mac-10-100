@@ -5,6 +5,8 @@
 #   make formal MOD=<module>  		    run every SymbiYosys task in formal/$(MOD).sby (FAIL exits nonzero)
 #   make formal wave MOD=<module>  		run the proof, then open the waveform if it fails
 #   make formal view MOD=<module>  		open the last proof waveform
+#   make mutate MOD=<module>  		    run the testbench and proof on 100 mutations
+#   make mutate MOD=<module> SIZE=<n>	same on n mutations, SIZE=all for every one
 #   make trace MOD=<module>    		    print a formal counterexample as text
 #   make clean                  		delete build artifacts (build/, *.vcd)
 
@@ -96,6 +98,19 @@ formal:
 	else for t in $$tasks; do echo "== $(MOD): $$t =="; sby -f $(FORMAL) $$t || exit 1; done; fi
 endif
 
+SIZE ?= 100
+MUTATE := build/mutation/$(MOD)
+
+mutate:
+	@test -f "mutation/$(MOD).mcy" || { echo "usage: make mutate MOD=<module>"; exit 1; }
+	@mkdir -p $(MUTATE)
+	@ref=tb/$$(grep -o '[a-z_]*_tb' mutation/$(MOD).mcy | sed 's/_tb$$/_ref.py/'); \
+	  if [ -f $$ref ]; then python3 $$ref; fi
+	@for d in rtl tb formal mutation; do ln -sfn $(CURDIR)/$$d $(MUTATE)/$$d; done
+	@{ cat mutation/$(MOD).mcy mutation/common.mcy; \
+	  printf '\n[options]\nsize %s\n' $(SIZE:all=1000000); } > $(MUTATE)/config.mcy
+	cd $(MUTATE) && mcy init -f && mcy run $(if $(JOBS),-j $(JOBS))
+
 # Run directory picker
 define pick_run
 	test -n "$(MOD)" || { echo "usage: make $@ MOD=<module>" >&2; exit 1; }; \
@@ -123,4 +138,4 @@ clean:
 	rm -rf build *.vcd sim_build results.xml
 
 .DEFAULT_GOAL := run
-.PHONY: run wave view formal trace clean
+.PHONY: run wave view formal mutate trace clean

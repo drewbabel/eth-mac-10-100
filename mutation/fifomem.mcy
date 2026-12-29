@@ -1,0 +1,12 @@
+[script]
+read -sv rtl/fifomem.sv
+hierarchy -check -top fifomem -chparam WIDTH 12 -chparam DEPTH 4
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh fifomem frame_fifo_tb WIDTH=12 DEPTH=4
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh "assume !(in_rd_en && in_empty)"
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh fifomem

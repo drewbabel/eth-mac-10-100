@@ -1,0 +1,12 @@
+[script]
+read -formal rtl/mm_to_stream.sv
+hierarchy -check -top mm_to_stream
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh mm_to_stream mm_to_stream_tb
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh "wr_data when gold_wr_en" "wr_last when gold_wr_en"
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh mm_to_stream prove cover

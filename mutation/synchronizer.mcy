@@ -1,0 +1,12 @@
+[script]
+read -sv rtl/synchronizer.sv
+hierarchy -check -top synchronizer -chparam WIDTH 3
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh synchronizer synchronizer_tb WIDTH=3
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh synchronizer

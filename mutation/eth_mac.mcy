@@ -1,0 +1,26 @@
+[script]
+read -sv rtl/crc.sv
+read -sv rtl/synchronizer.sv
+read -sv rtl/tick_gen.sv
+read -sv rtl/rmii_tx.sv
+read -sv rtl/rmii_rx.sv
+read -sv rtl/rmii_phy_if.sv
+read -sv rtl/fifomem.sv
+read -sv rtl/frame_fifo.sv
+read -sv rtl/fifo_reset.sv
+read -sv rtl/eth_mac_regs.sv
+read -sv rtl/word_to_bytes.sv
+read -sv rtl/bytes_to_word.sv
+read -sv rtl/mm_to_stream.sv
+read -sv rtl/rx_trigger.sv
+read -sv rtl/eth_mac.sv
+hierarchy -check -top eth_mac
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh eth_mac eth_mac_tb FIFO_DEPTH=2048
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh "cut fifomem"
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh eth_mac

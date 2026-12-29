@@ -1,0 +1,43 @@
+
+[options]
+seed 1
+tags CAUGHT EQUIVALENT SURVIVED UNDECIDED ERROR
+select a:mcy_logic
+
+[script]
+proc -noopt
+opt_expr -keepdc
+opt_clean
+wreduce -keepdc
+opt_clean
+setattr -set mcy_logic 1 A:top/o:* A:top/o:f_* %d %ci* A:top/c:* %i
+
+[logic]
+sim = result("sim")
+if sim == "FAIL":
+    tag("CAUGHT")
+elif "ERROR" in (sim, result("equiv")):
+    tag("ERROR")
+elif result("equiv") == "PASS":
+    tag("EQUIVALENT")
+elif result("formal") == "FAIL":
+    tag("CAUGHT")
+elif result("formal") == "ERROR":
+    tag("ERROR")
+elif result("equiv") == "UNKNOWN":
+    tag("UNDECIDED")
+else:
+    tag("SURVIVED")
+
+[report]
+for t in ("CAUGHT", "EQUIVALENT", "SURVIVED", "UNDECIDED", "ERROR"):
+    print("%-10s %d" % (t, tags(t)))
+
+[test sim]
+expect PASS FAIL ERROR
+
+[test equiv]
+expect PASS FAIL UNKNOWN ERROR
+
+[test formal]
+expect NONE PASS FAIL UNKNOWN TIMEOUT ERROR

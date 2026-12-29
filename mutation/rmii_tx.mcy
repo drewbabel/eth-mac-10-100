@@ -1,0 +1,13 @@
+[script]
+read -sv rtl/crc.sv
+read -formal rtl/rmii_tx.sv
+hierarchy -check -top rmii_tx -chparam PREAMBLE_BYTES 7 -chparam PAD_TO_BYTES 60 -chparam GAP_BYTES 12
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh rmii_tx rmii_tx_tb PREAMBLE_BYTES=7 PAD_TO_BYTES=60 GAP_BYTES=12
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh "hold {in_tx_valid, in_tx_data, in_tx_last} while in_tx_valid && !gold_tx_ready"
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh rmii_tx prove
