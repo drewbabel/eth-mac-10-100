@@ -151,6 +151,7 @@ module eth_mac_regs #(
 `ifdef FORMAL
   logic f_past_valid = 1'b0;
   logic [CtrlBits-1:0] f_ctrl;
+  logic [47:0] f_station;
   logic f_mapped;
 
   always_ff @(posedge hclk) f_past_valid <= 1'b1;
@@ -169,10 +170,16 @@ module eth_mac_regs #(
     end
   end
 
+  always_ff @(posedge hclk) begin
+    if (!hrst_n) f_station <= '0;
+    else if (wen && strobe == 4'hF && addr == ADDR_WIDTH'('h2C)) f_station[31:0] <= wdata;
+    else if (wen && strobe == 4'hF && addr == ADDR_WIDTH'('h30)) f_station[47:32] <= wdata[15:0];
+  end
+
   always_comb begin
     case (addr)
       CtrlAddr, StatusAddr, FlagsAddr, ClearAddr, TxLenAddr, TxDataAddr, RxDataAddr,
-          RxSkipAddr, RxFullCntAddr, RxBadCntAddr:
+          RxSkipAddr, RxFullCntAddr, RxBadCntAddr, StationLowAddr, StationHighAddr:
       f_mapped = 1'b1;
       default: f_mapped = 1'b0;
     endcase
@@ -180,7 +187,10 @@ module eth_mac_regs #(
 
   always_comb begin
     if (f_past_valid) begin
-      assert ({rx_trigger_en, rx_en, loopback, speed_100} == f_ctrl);
+      assert ({promiscuous, all_multicast, rx_trigger_en, rx_en, loopback, speed_100} == f_ctrl);
+      assert (station_addr == f_station);
+      if (ren && (addr == ADDR_WIDTH'('h2C))) assert (rdata == f_station[31:0]);
+      if (ren && (addr == ADDR_WIDTH'('h30))) assert (rdata == {16'd0, f_station[47:32]});
       if (ren && (addr == '0)) assert (rdata == 32'(f_ctrl));
       if (!ren || !f_mapped) assert (rdata == '0);
     end
@@ -196,7 +206,10 @@ module eth_mac_regs #(
       cover (rx_trigger_en && !rx_en && !loopback && !speed_100);
       cover ($past(rx_trigger_en && hrst_n) && !rx_trigger_en);
       cover ($past(wen) && $past(addr) == '0 && !$past(strobe[0]) && $past(hrst_n) && speed_100);
-      cover (ren && (addr == '0) && rdata == 32'd15);
+      cover (ren && (addr == '0) && rdata == 32'd63);
+      cover (promiscuous && !all_multicast);
+      cover (all_multicast && !promiscuous);
+      cover (station_addr == 48'h5634_1200_0002);
     end
   end
 
@@ -266,6 +279,7 @@ module eth_mac_regs #(
 `ifdef ETH_MAC_REGS_ANY_COUNT
   // Any count at start
   initial assume (rx_full_cnt == f_full_cnt && rx_bad_cnt == f_bad_cnt);
+  initial assume (station_addr == f_station);
   initial assume (ctrl_q == f_ctrl && flags_q == {f_events, f_ovf, f_err});
 
   always_ff @(posedge hclk) begin
