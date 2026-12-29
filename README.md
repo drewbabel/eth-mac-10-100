@@ -50,8 +50,9 @@ make wave MOD=eth_mac              # run the testbench and open the waveform in 
 make formal MOD=rx_trigger         # run the module's SymbiYosys proofs
 make formal wave MOD=rx_trigger    # run the proofs and open the waveform if one fails
 make trace MOD=rx_trigger          # print a formal counterexample as text
+make mutate MOD=rx_trigger         # run the testbench and proofs on 100 mutations
 ```
 
 ### Tool versions
 
-Icarus Verilog 14.0, Yosys 0.67, SymbiYosys 0.67, ABC, Yices 2, Z3, Bitwuzla, Python 3, and Surfer 0.7.0.
+Icarus Verilog 14.0, Yosys 0.67, SymbiYosys 0.67, MCY, ABC, rIC3, Yices 2, Z3, Bitwuzla, Python 3, and Surfer 0.7.0.
