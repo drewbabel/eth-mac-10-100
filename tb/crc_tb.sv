@@ -93,6 +93,7 @@ module crc_tb ();
       en  = 1'b1;
       din = {fcs[Width-2-2*k], fcs[Width-1-2*k]};
       @(posedge clk);
+      if (k == 0) check("held to next edge", crc_out, expect_mem[f][Width-1:0]);
       #1;
     end
     en = 1'b0;
