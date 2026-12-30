@@ -314,6 +314,7 @@ module eth_mac_bench #(
   logic [1:0] pair_seen;
   logic [2:0] pins_mid;
   logic [31:0] rdata_mid;
+  logic ren_mid = 1'b0;
   int trigger_cnt = 0;
   logic trigger_q = 1'b0;
   logic trigger_en_q = 1'b0;
@@ -2076,6 +2077,7 @@ module eth_mac_bench #(
   always @(posedge hclk) begin
     #(HCLK_HALF) {mid_at, rdata_mid} = {$time, rdata};
     #1 if (read_at >= mid_at) {mid_at, rdata_mid} = {$time, rdata};
+    ren_mid = ren;
   end
 
   // Read settled before sample
@@ -2086,7 +2088,7 @@ module eth_mac_bench #(
   end
 
   always @(posedge hclk) begin
-    if (ren && read_at < mid_at) check("rdata steady", rdata, rdata_mid);
+    if (ren && ren_mid && read_at < mid_at) check("rdata steady", rdata, rdata_mid);
   end
 
 endmodule
