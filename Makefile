@@ -7,6 +7,7 @@
 #   make formal view MOD=<module>  		open the last proof waveform
 #   make mutate MOD=<module>  		    run the testbench and proof on 100 mutations
 #   make mutate MOD=<module> SIZE=<n>	same on n mutations, SIZE=all for every one
+#   make coverage MOD=<module>    		run in Verilator from random start values, print coverage
 #   make trace MOD=<module>    		    print a formal counterexample as text
 #   make clean                  		delete build artifacts (build/, *.vcd)
 
@@ -24,6 +25,22 @@ run:
 	$(if $(REF),python3 $(REF))
 	iverilog -g2012 -s $(MOD)_tb -o $(SIM) $(RTL) $(TB)
 	vvp $(SIM) $(if $(MAX_ERRORS),+max_errors=$(MAX_ERRORS))
+
+COVERAGE := build/coverage/$(MOD)
+START ?= 1
+
+coverage:
+	@test -n "$(MOD)" || { echo "usage: make coverage MOD=<module>"; exit 1; }
+	@mkdir -p $(COVERAGE)
+	$(if $(REF),python3 $(REF))
+	@printf '`verilator_config\ncoverage_off -file "tb/*"\n' > $(COVERAGE)/bench.vlt
+	verilator --binary --timing --coverage -Wno-fatal -Wno-lint -Wno-TIMESCALEMOD --quiet \
+	  --x-assign unique --x-initial unique -Mdir $(COVERAGE)/obj -o sim \
+	  --top-module $(MOD)_tb -y rtl $(COVERAGE)/bench.vlt $(TB)
+	$(COVERAGE)/obj/sim +verilator+rand+reset+2 +verilator+seed+$(START) \
+	  +verilator+coverage+file+$(COVERAGE)/coverage.dat
+	verilator_coverage --annotate $(COVERAGE)/annotated --annotate-min 1 \
+	  $(COVERAGE)/coverage.dat
 
 ifneq ($(OPEN_FORMAL),)
 formal:
@@ -138,4 +155,4 @@ clean:
 	rm -rf build *.vcd sim_build results.xml
 
 .DEFAULT_GOAL := run
-.PHONY: run wave view formal mutate trace clean
+.PHONY: run wave view formal mutate coverage trace clean

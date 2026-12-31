@@ -1,0 +1,12 @@
+[script]
+read -formal rtl/packet_parser.sv
+hierarchy -check -top packet_parser
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh packet_parser packet_parser_tb
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh packet_parser prove cover
