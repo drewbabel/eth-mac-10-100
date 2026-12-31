@@ -13,6 +13,7 @@ module eth_mac_tb ();
   localparam int MinResetChecks = 350_000;
   localparam int MinResetRounds = 49;
   localparam int MinEventChecks = 800_000;
+  localparam int MinParserChecks = 50_000;
   localparam int TimeoutClks = 2_000_000;
 
   int event_checks;
@@ -106,6 +107,9 @@ module eth_mac_tb ();
     end else if (reset_checks < MinResetChecks || reset_rounds < MinResetRounds) begin
       $fatal(1, "TB UNDER-RAN: %0d reset checks and %0d rounds, expected at least %0d and %0d",
              reset_checks, reset_rounds, MinResetChecks, MinResetRounds);
+    end else if (wire_bench.parser_checks < MinParserChecks) begin
+      $fatal(1, "TB UNDER-RAN: %0d parser checks, expected at least %0d", wire_bench.parser_checks,
+             MinParserChecks);
     end else if (fast_bench.checks < MinIdleChecks || slow_bench.checks < MinIdleChecks) begin
       $fatal(1, "TB UNDER-RAN: %0d fast and %0d slow checks, expected at least %0d each",
              fast_bench.checks, slow_bench.checks, MinIdleChecks);
@@ -183,6 +187,12 @@ module eth_mac_bench #(
   localparam int FrameClks = 440;
   localparam int ClkStep = 5;
   localparam int NumChanges = 20;
+  localparam int NumPackets = 17;
+  localparam int NumPacketWords = 758;
+  localparam int PacketHeadWords = 5;
+  localparam int PacketTag = 1000;  // Tags from packets file
+  localparam int ParserWords = 10;
+  localparam int HeaderEndWords = 13;
   localparam int NumRandomFrames = 40;
   localparam int IdleWaitClks = 20;  // Both crossings done
   localparam int NumHandovers = 40;
@@ -273,6 +283,9 @@ module eth_mac_bench #(
   logic [71:0] frame_mem[NUM_FRAMES];
   logic [35:0] expect_mem[NUM_OUT];
   int word_offset[NUM_FRAMES];
+  logic [31:0] packet_mem[NumPacketWords];
+  int packet_at[NumPackets];
+  int packets_due[$];
 
   int div = 1;
   int mon_out = 0;
@@ -320,6 +333,21 @@ module eth_mac_bench #(
   logic trigger_en_q = 1'b0;
   logic rx_valid_q = 1'b0;
   logic host_rst_q = 1'b0;
+  logic fields_valid;
+  logic is_udp;
+  logic ip_header_ok;
+  logic [111:0] parser_fields;
+  logic [10:0] parser_len;
+  logic [111:0] exp_fields[2];
+  logic [10:0] exp_len[2];
+  logic [319:0] parser_bytes;
+  int parser_word = 0;
+  int parser_left = 0;
+  int parser_num = 0;
+  int parser_checks = 0;
+  logic parser_reset = 1'b0;
+  logic parser_due = 1'b0;
+  logic parser_due_q = 1'b0;
   time read_at = 0;
   time mid_at = 0;
 
@@ -349,6 +377,24 @@ module eth_mac_bench #(
       .phy_txd(phy_txd),
       .phy_crs_dv(phy_crs_dv),
       .phy_rxd(phy_rxd)
+  );
+
+  packet_parser parser (
+      .hclk(hclk),
+      .host_rst_n(dut.host_rst_n),
+      .rx_rd_valid(dut.rx_rd_valid),
+      .take_rx_word(dut.take_rx_word),
+      .rx_rd_data(dut.rx_rd_data),
+      .rx_rd_last(dut.rx_rd_last),
+      .fields_valid(fields_valid),
+      .is_udp(is_udp),
+      .ip_header_ok(ip_header_ok),
+      .src_ip(parser_fields[111:80]),
+      .dst_ip(parser_fields[79:48]),
+      .src_port(parser_fields[47:32]),
+      .dst_port(parser_fields[31:16]),
+      .udp_len(parser_fields[15:0]),
+      .frame_len(parser_len)
   );
 
   assign flip_now = !LOOPBACK && auto_read && phy_tx_en && pin_frame < NUM_FRAMES &&
@@ -507,6 +553,7 @@ module eth_mac_bench #(
     if (tag == BroadcastTag && k == 0) test_word = '1;
     if (tag == BroadcastTag && k == 1) test_word |= 32'h0000_FFFF;
     if (tag == ClearBitTag && k == 1) test_word[0] = 1'b0;
+    if (tag >= PacketTag) test_word = packet_mem[packet_at[tag-PacketTag]+PacketHeadWords+1+k];
   endfunction
 
   function automatic int line_bytes(input int len);
@@ -1038,6 +1085,7 @@ module eth_mac_bench #(
       words_waiting += num_words + ((words_waiting == 0) ? 0 : 1);
       good_tags.push_back(tag);
       good_lens.push_back(len);
+      if (tag >= PacketTag) packets_due.push_back(tag - PacketTag);
     end
   endtask  // Automatic
 
@@ -1067,6 +1115,81 @@ module eth_mac_bench #(
       clear_events();
       read_good_frames();
     end
+  endtask  // Automatic
+
+  function automatic int packet_len(input int num);
+    packet_len = int'(packet_mem[packet_at[num]+PacketHeadWords]);
+  endfunction
+
+  task automatic receive_packet(input int num);
+    receive_frame(PacketTag + num, packet_len(num), 1'b0);
+    good_tags.delete();
+    good_lens.delete();
+    words_waiting = 0;
+  endtask  // Automatic
+
+  task automatic read_slowly(input int tag, input int len);
+    for (int k = 0; k < read_count(len); k++) begin
+      read_words(tag, len, k, 1);
+      repeat (int'(2'($urandom))) @(posedge hclk);
+    end
+  endtask  // Automatic
+
+  // Every way to read
+  task automatic test_packet_reads();
+    int num_words;
+    for (int i = 0; i < NumPackets; i++) begin
+      receive_packet(i);
+      read_burst(PacketTag + i, packet_len(i));
+      receive_packet(i);
+      read_slowly(PacketTag + i, packet_len(i));
+      receive_packet(i);
+      num_words = 1 + i % HeaderEndWords;
+      read_words(PacketTag + i, packet_len(i), 0, num_words);
+      skip_frame(packet_len(i), num_words);
+    end
+    check_packets_out();
+  endtask  // Automatic
+
+  // Dropped packets give nothing
+  task automatic test_packet_drops();
+    receive_frame(PacketTag, packet_len(0), 1'b1);
+    check("bad packet dropped", exp_flags & LostFlags, RxBadFlag);
+    clear_events();
+    for (int i = NumPackets - 1; i >= 0; i--) begin
+      receive_frame(PacketTag + i, packet_len(i), 1'b0);
+    end
+    check("some packets had no room", exp_flags & LostFlags, RxFullFlag);
+    read_good_frames();
+    check_packets_out();
+  endtask  // Automatic
+
+  // Reset inside a packet
+  task automatic test_packet_reset(input int num_words);
+    receive_packet(0);
+    read_words(PacketTag, packet_len(0), 0, num_words);
+    repeat (int'(2'($urandom))) @(posedge hclk);
+    do_host_reset();
+    packets_due.delete();
+    set_mode(1'b0, 1);
+    start_events();
+    receive_packet(1);
+    read_burst(PacketTag + 1, packet_len(1));
+    check_packets_out();
+  endtask  // Automatic
+
+  task automatic check_packets_out();
+    wait_events();
+    check("every packet parsed", 32'(packets_due.size()), 32'(0));
+  endtask  // Automatic
+
+  task automatic test_packets();
+    set_mode(1'b0, 1);
+    start_events();
+    test_packet_reads();
+    test_packet_drops();
+    for (int n = 1; n <= HeaderEndWords; n++) test_packet_reset(n);
+    clear_events();
   endtask  // Automatic
 
   // Closest events possible
@@ -1847,6 +1970,11 @@ module eth_mac_bench #(
       $readmemh("tb/eth_mac_frames.hex", frame_mem);
       $readmemh(EXPECT_FILE, expect_mem);
     end
+    $readmemh("tb/eth_mac_packets.hex", packet_mem);
+    packet_at[0] = 0;
+    for (int i = 1; i < NumPackets; i++) begin
+      packet_at[i] = packet_at[i-1] + PacketHeadWords + read_count(packet_len(i - 1));
+    end
     word_offset[0] = 0;
     for (int f = 1; f < NUM_FRAMES; f++) begin
       word_offset[f] = word_offset[f-1] + int'(frame_mem[f-1][15:0]);
@@ -1883,6 +2011,7 @@ module eth_mac_bench #(
       test_send_errors();
       test_overflow();
       test_skip();
+      test_packets();
       test_receive_enable();
       test_trigger();
       test_bursts(1'b0, 1);
@@ -1935,6 +2064,64 @@ module eth_mac_bench #(
   always @(posedge hclk) begin
     if (rx_more) check("rx back to back", 32'(dut.rx_valid), 32'(1));
     rx_more <= dut.read_rx_data && !dut.rx_empty;
+  end
+
+  // Counted apart from others
+  task automatic check_parser(input string name, input logic [111:0] got, input logic [111:0] exp);
+    parser_checks++;
+    if (got !== exp) begin
+      errors++;
+      $error("t=%0t %m %s mismatch: got=%h, exp=%h", $time, name, got, exp);
+    end
+  endtask  // Automatic
+
+  task automatic check_fields();
+    logic [31:0] head[PacketHeadWords];
+    check_parser("fields", parser_fields, exp_fields[1]);
+    check_parser("frame_len", 112'(parser_len), 112'(exp_len[1]));
+    if (packets_due.size() == 0) begin
+      check_parser("not a packet", 112'({is_udp, ip_header_ok}), 112'(0));
+    end else begin
+      parser_num = packets_due.pop_front();
+      for (int i = 0; i < PacketHeadWords; i++) head[i] = packet_mem[packet_at[parser_num]+i];
+      check_parser("packet verdict", 112'({is_udp, ip_header_ok}), 112'(head[0]));
+      check_parser("packet sent", parser_fields, {head[1], head[2], head[3], head[4][15:0]});
+      check_parser("length sent", 112'(parser_len), 112'(packet_len(parser_num)));
+    end
+  endtask  // Automatic
+
+  // FIFO word format
+  always @(posedge hclk) begin
+    if (dut.host_rst_n === 1'b0) begin
+      parser_reset = 1'b1;
+      parser_word  = 0;
+      parser_due   = 1'b0;
+      parser_due_q = 1'b0;
+    end else if (parser_reset) begin
+      check_parser("fields_valid", 112'(fields_valid), 112'(parser_due_q));
+      if (parser_due_q) check_fields();
+      parser_due_q  = parser_due;
+      parser_due    = 1'b0;
+      exp_fields[1] = exp_fields[0];
+      exp_len[1]    = exp_len[0];
+      if (dut.rx_rd_valid && dut.take_rx_word) begin
+        if (parser_word == 0) begin
+          check_parser("length word", 112'({dut.rx_rd_last, dut.rx_rd_data[31:11]}), 112'(0));
+          check_parser("some bytes", 112'(dut.rx_rd_data != '0), 112'(1));
+          exp_len[0]  = dut.rx_rd_data[10:0];
+          parser_left = (int'(dut.rx_rd_data) + 3) / 4;
+        end else begin
+          check_parser("last word", 112'(dut.rx_rd_last), 112'(parser_left == 1));
+          parser_left--;
+          for (int i = 0; i < 4; i++) begin
+            parser_bytes = {parser_bytes[311:0], dut.rx_rd_data[8*i+:8]};
+          end
+          parser_due = (parser_word == ParserWords);
+          if (parser_due) exp_fields[0] = parser_bytes[111:0];
+        end
+        parser_word = dut.rx_rd_last ? 0 : parser_word + 1;
+      end
+    end
   end
 
   always @(posedge hclk) begin

@@ -4,6 +4,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import packet_parser_ref as parser  # noqa: E402
 from rmii_phy_if_ref import HEADER_PAIRS, PAD_TO_BYTES, expected, random_data  # noqa: E402
 
 SEED = 1
@@ -31,6 +32,17 @@ def make_frames(rng):
         for n, idle, flip in plan:
             frames.append((div, idle, random_data(rng, n), flip))
     return frames
+
+
+def make_packets(rng):
+    packets = [parser.one_of(rng, kind) for kind in parser.KINDS if kind != "cut"]
+    return packets + [parser.build(rng, payload) for payload in (18, 19, 20, 21, 1472)]
+
+
+def packet_words(rng, data):
+    fields = [data[26:30], data[30:34], data[34:38], data[38:40]]
+    return [parser.is_udp(data) << 1 | parser.is_header_ok(data),
+            *(int.from_bytes(field, "big") for field in fields), *send_words(rng, data)]
 
 
 def send_words(rng, data):
@@ -76,6 +88,11 @@ def main():
             for flags, word in outs:
                 expect_file.write(f"{flags:x}{word:08x}\n")
         sizes += ((f"{prefix}NumOut", len(outs)),)
+
+    packets = [packet_words(rng, data) for data in make_packets(rng)]
+    with open("tb/eth_mac_packets.hex", "w") as packet_file:
+        packet_file.writelines(f"{word:08x}\n" for words in packets for word in words)
+    sizes += (("NumPackets", len(packets)), ("NumPacketWords", sum(map(len, packets))))
 
     for name, value in sizes:
         if tb_param(tb, name) != value:
