@@ -1,0 +1,12 @@
+[script]
+read -formal rtl/flow_steering.sv
+hierarchy -check -top flow_steering -chparam ENTRIES 8 -chparam QUEUES 4
+
+[test sim]
+run bash $PRJDIR/mutation/test_sim.sh flow_steering flow_steering_tb ENTRIES=8 QUEUES=4
+
+[test equiv]
+run bash $PRJDIR/mutation/test_equiv.sh
+
+[test formal]
+run bash $PRJDIR/mutation/test_formal.sh flow_steering prove cover
