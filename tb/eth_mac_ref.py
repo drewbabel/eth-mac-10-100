@@ -1,3 +1,4 @@
+import os
 import random
 import re
 import sys
@@ -6,9 +7,11 @@ sys.dont_write_bytecode = True
 
 from rmii_phy_if_ref import HEADER_PAIRS, PAD_TO_BYTES, expected, random_data  # noqa: E402
 
-SEED = 1
+SEED = int(os.environ.get("SEED", 1))
 CRC_BYTES = 4
 NUM_RANDOM = 8
+NUM_SHORT = 12
+PACKET_SIZES = (60, 61, 62, 63, 1514)
 TB = "tb/eth_mac_tb.sv"
 
 
@@ -31,6 +34,11 @@ def make_frames(rng):
         for n, idle, flip in plan:
             frames.append((div, idle, random_data(rng, n), flip))
     return frames
+
+
+def make_packets(rng):
+    sizes = [rng.randint(60, 102) for _ in range(NUM_SHORT)] + list(PACKET_SIZES)
+    return [random_data(rng, size) for size in sizes]
 
 
 def send_words(rng, data):
@@ -57,11 +65,7 @@ def main():
             num_words += len(words)
             line_clks += div * (HEADER_PAIRS + 4 * (max(len(data), PAD_TO_BYTES) + CRC_BYTES))
 
-    sizes = (
-        ("NumFrames", len(frames)),
-        ("NumWords", num_words),
-        ("NumLineClks", line_clks),
-    )
+    sizes = (("NumWords", num_words),)
     for prefix, suffix, flips in (("", "", False), ("Wire", "_wire", True)):
         outs = []
         for f in frames:
@@ -77,11 +81,21 @@ def main():
                 expect_file.write(f"{flags:x}{word:08x}\n")
         sizes += ((f"{prefix}NumOut", len(outs)),)
 
-    for name, value in sizes:
+    packets = [send_words(rng, data) for data in make_packets(rng)]
+    with open("tb/eth_mac_packets.hex", "w") as packet_file:
+        packet_file.writelines(f"{word:08x}\n" for words in packets for word in words)
+    sizes += (("NumPacketWords", sum(map(len, packets))),)
+
+    with open("tb/eth_mac_counts.hex", "w") as count_file:
+        count_file.writelines(f"{n:08x}\n" for n in (SEED, line_clks, *(n for _, n in sizes)))
+    for name, value in (("NumFrames", len(frames)), ("NumPackets", len(packets))):
         if tb_param(tb, name) != value:
             raise SystemExit(f"set {name} = {value} in {TB}")
+    for name, value in sizes:
+        if tb_param(tb, name) < value:
+            raise SystemExit(f"set {name} to at least {value} in {TB}")
 
-    print(", ".join(f"{name} {value}" for name, value in sizes))
+    print(f"seed {SEED}, " + ", ".join(f"{name} {value}" for name, value in sizes))
 
 
 if __name__ == "__main__":
