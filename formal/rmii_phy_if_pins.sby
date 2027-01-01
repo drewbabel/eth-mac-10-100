@@ -1,0 +1,51 @@
+[tasks]
+prove
+cover_small_100: cover fast
+cover_small_10: cover slow
+
+[options]
+prove: mode prove
+prove: depth 5
+cover: mode cover
+fast: depth 80
+slow: depth 620
+
+[engines]
+prove: smtbmc bitwuzla
+cover: btor btormc
+
+[script]
+fast: read -define COVER_100
+slow: read -define COVER_10
+read -sv crc.sv
+read -sv synchronizer.sv
+read -sv tick_gen.sv
+read -sv rmii_tx.sv
+read -sv rmii_rx.sv
+read -sv rmii_phy_if.sv
+cover: chparam -set PREAMBLE_BYTES 2 -set PAD_TO_BYTES 3 -set GAP_BYTES 2 -set MIN_FRAME_BYTES 7 -set MAX_FRAME_BYTES 8 -set MAX_TAGGED_FRAME_BYTES 9 rmii_phy_if
+hierarchy -check -top rmii_phy_if
+proc
+flatten
+expose rmii_phy_if/w:u_tick_gen.cnt rmii_phy_if/w:u_rx.tick rmii_phy_if/w:u_rx.phy_crs_dv
+expose rmii_phy_if/w:u_rx.phy_rxd rmii_phy_if/w:u_rx.u_sync.ff rmii_phy_if/w:u_rx.crs_low
+expose rmii_phy_if/w:u_rx.rxd rmii_phy_if/w:u_rx.crs_dv_last rmii_phy_if/w:u_rx.rxd_last
+expose rmii_phy_if/w:u_rx.idle_seen rmii_phy_if/w:u_rx.in_frame rmii_phy_if/w:u_rx.pair_cnt
+expose rmii_phy_if/w:u_rx.byte_cnt rmii_phy_if/w:u_rx.has_tag rmii_phy_if/w:u_rx.crc_out
+expose rmii_phy_if/w:u_rx.crc_good rmii_phy_if/w:u_rx.new_byte rmii_phy_if/w:u_rx.held_bytes
+expose rmii_phy_if/w:u_tx.state rmii_phy_if/w:u_tx.pair_cnt rmii_phy_if/w:u_tx.byte_cnt
+expose rmii_phy_if/w:u_tx.data_byte rmii_phy_if/w:u_tx.data_last rmii_phy_if/w:u_tx.underrun
+expose rmii_phy_if/w:u_tx.crc_out
+read -formal rmii_phy_if_pins_props.sv
+prep -top rmii_phy_if_pins_props
+cover: chformal -assert -remove
+cover: opt_clean -purge
+
+[files]
+rtl/crc.sv
+rtl/synchronizer.sv
+rtl/tick_gen.sv
+rtl/rmii_tx.sv
+rtl/rmii_rx.sv
+rtl/rmii_phy_if.sv
+formal/rmii_phy_if_pins_props.sv
