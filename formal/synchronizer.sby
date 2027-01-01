@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 10
+
+[engines]
+prove: smtbmc z3
+prove: abc pdr
+cover: smtbmc yices
+
+[script]
+read -sv synchronizer.sv
+read -formal synchronizer_props.sv
+prep -top synchronizer_props
+
+[files]
+rtl/synchronizer.sv
+formal/synchronizer_props.sv
