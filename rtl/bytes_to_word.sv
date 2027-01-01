@@ -89,9 +89,6 @@ module bytes_to_word (
   // Reset pin
   initial assume (!rst_n);
 
-  // From rmii_rx
-  always_comb assume (byte_last || !byte_bad);
-
   always_ff @(posedge clk) begin
     f_past_valid <= 1'b1;
     if (!rst_n) begin
@@ -130,13 +127,12 @@ module bytes_to_word (
         assert (f_lane == $bits(lane)'(f_len - 1'b1));
         assert (f_last == (word_last && f_offset == f_word_bytes - 1'b1));
         if (f_last) assert (frame_len == f_len);
-        if (f_last) assert (word_bad == f_bad);
+        if (f_offset == f_word_bytes - 1'b1) assert (word_bad == f_bad);
       end
       if (f_open && !f_in_word) assert (!f_last);
       assert (f_waiting < NumBits'(BytesPerWord));
 
       if (word_valid) begin
-        if (!word_last) assert (!word_bad);
         for (int i = 0; i < BytesPerWord; i++) begin
           if (NumBits'(i) >= f_word_bytes) begin
             assert (word_data[$bits(byte_data)*i+:$bits(byte_data)] == '0);
