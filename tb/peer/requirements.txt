@@ -1,0 +1,8 @@
+cocotb==1.9.2
+cocotb-bus==0.3.0
+cocotbext-axi==0.1.28
+cocotbext-eth @ git+https://github.com/svancau/cocotbext-eth@ffbe6ac2c5860921623833bc21167f43b7d5c50e
+migen @ git+https://github.com/m-labs/migen@e19524c963a8342952840983047557707fbe0b6a
+litex @ git+https://github.com/enjoy-digital/litex@71ac211488fbd5edb8a544b5992269db70602b90
+liteiclink @ git+https://github.com/enjoy-digital/liteiclink@9ebb1cd86ded2424fc20dee3ba3c379ee25324ad
+liteeth @ git+https://github.com/enjoy-digital/liteeth@2530a2e31fcf79269d2abed1b3888d3ab5413b3a
