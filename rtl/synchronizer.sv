@@ -17,10 +17,6 @@ module synchronizer #(
   logic [WIDTH-1:0] ff;
 `ifdef FORMAL
   assign mid = ff;
-  initial begin
-    assume (ff == '0);
-    assume (q == '0);
-  end
 `endif
 
   always_ff @(posedge clk) begin

@@ -154,7 +154,7 @@ module rmii_tx #(
       GAP: begin
         if (gap_done) next_state = IDLE;
       end
-      default: begin
+      default: begin  // Holds until reset
       end
     endcase
   end
@@ -205,7 +205,10 @@ module rmii_tx #(
   logic f_tick_q = 1'b0;
   logic [15:0] f_low = '0;
   logic [15:0] f_ticks = '0;
+  logic [15:0] f_byte_ticks = '0;  // Since last byte
+  logic [15:0] f_pos;
 
+  assign f_pos = 16'({byte_cnt, pair_cnt});
   assign f_low_cnt = f_low;
   assign f_tick_seen = f_tick_q;
   assign f_state_ticks = f_ticks;
@@ -222,11 +225,15 @@ module rmii_tx #(
 
     if (!rst_n) f_ticks <= '0;
     else if (tick) f_ticks <= (next_state != state) ? '0 : f_ticks + 1'b1;
+
+    if (!rst_n) f_byte_ticks <= '0;
+    else if (tick) f_byte_ticks <= (last_pair || state == IDLE) ? '0 : f_byte_ticks + 1'b1;
   end
 
   always @(posedge clk) begin
     if (f_past_valid) begin
       assert (phy_tx_en || phy_txd == 2'b00);
+      if (!$past(rst_n)) assert (!phy_tx_en && !tx_ready);
 
       case (state)
         PREAMBLE: assert (f_ticks < 16'(PREAMBLE_BYTES * PairsPerByte));
@@ -236,6 +243,36 @@ module rmii_tx #(
         GAP: assert (f_ticks < 16'(GapTicks));
         default: ;
       endcase
+    end
+
+    // No state waits forever
+    if (f_past_valid && $past(rst_n)) begin
+      assert (f_byte_ticks < 16'(PairsPerByte));
+      if ($past(tick && state == IDLE && tx_valid && !underrun)) assert (state == PREAMBLE);
+      if (tick && underrun && (state == IDLE || state == GAP)) assert (tx_ready);
+      if (state == DATA && f_byte_ticks == 16'(PairsPerByte - 1) && tick) begin
+        assert (tx_ready || data_last);
+      end
+    end
+
+    // Induction helpers
+    if (f_past_valid) begin
+      assert (state <= GAP);
+      assert (f_byte_ticks == 16'(pair_cnt));
+      if (state == IDLE) assert (pair_cnt == '0 && byte_cnt == '0);
+      if (state == DATA || state == PAD) assert (32'(byte_cnt) < PAD_TO_BYTES);
+      if (state == PAD) assert (f_ticks <= f_pos);
+      if (state == PREAMBLE || state == START || state == CRC || state == GAP) begin
+        assert (f_ticks == f_pos);
+      end
+      if (state == START || state == DATA || state == PAD || state == CRC) assert (phy_tx_en);
+      if (state == PREAMBLE) assert (phy_tx_en == (f_pos != '0));
+      if (state == GAP && f_pos != '0) assert (!phy_tx_en);
+      if (state == IDLE) assert (!phy_tx_en);
+      if (state == GAP) assert (17'(f_low) + 17'(f_tick_q) >= 17'(f_pos));
+      if (state == IDLE) assert (f_low >= 16'(GapTicks - 1) + 16'(!f_tick_q));
+      if (state == PREAMBLE && f_pos == '0) assert (f_low >= 16'(GapTicks) + 16'(!f_tick_q));
+      if (state == PREAMBLE && f_pos == 16'd1 && f_tick_q) assert (f_low >= 16'(GapTicks));
     end
 
     if (f_past_valid && $past(rst_n)) begin

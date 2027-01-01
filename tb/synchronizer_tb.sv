@@ -2,6 +2,16 @@
 
 module synchronizer_tb ();
 
+  int seed = read_seed();
+
+  function automatic int read_seed();
+    int state;
+    if (!$value$plusargs("seed=%d", state)) state = 1;
+    read_seed = state;
+    $display("seed %0d", read_seed);
+    void'($urandom(state));
+  endfunction
+
   localparam int MinChecks = 2400;
 
   int checks;
@@ -58,7 +68,7 @@ module synchronizer_bench #(
   int checks = 0;
 
   logic clk = 0;
-  logic rst_n;
+  logic rst_n = 1'b1;  // First reset has edge
   logic [WIDTH-1:0] d;
   logic [WIDTH-1:0] q;
   logic done = 1'b0;
@@ -74,6 +84,7 @@ module synchronizer_bench #(
       .q(q)
   );
 
+  logic was_reset = 1'b0;
   logic [WIDTH-1:0] d1;
   logic [WIDTH-1:0] d2;
 
@@ -86,7 +97,7 @@ module synchronizer_bench #(
   endtask  // Automatic
 
   task automatic do_reset();
-    rst_n = 1'b0;
+    #1 rst_n = 1'b0;
     d = '1;
     @(posedge clk);
     @(posedge clk);
@@ -128,7 +139,8 @@ module synchronizer_bench #(
 
   // Sampled where users sample
   always @(posedge clk) begin
-    check("ff2 at posedge", q, d2);
+    if (!rst_n) was_reset <= 1'b1;
+    if (was_reset) check("ff2 at posedge", q, d2);
   end
 
 endmodule

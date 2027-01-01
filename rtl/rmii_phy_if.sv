@@ -57,7 +57,7 @@ module rmii_phy_if #(
   logic [15:0] f_txticks;
   logic f_rif;
   logic [1:0] f_rxp;
-  logic [7:0] f_rxb;
+  logic [15:0] f_rxb;
   logic [7:0] f_rnb;
   logic [39:0] f_rhb;
   logic [2:0] f_rmid;
@@ -67,6 +67,7 @@ module rmii_phy_if #(
   logic [1:0] f_rrxd_last;
   logic [31:0] f_rxcrc;
   logic f_rtag;
+  logic f_ridle;
 `endif
 
   tick_gen #(
@@ -131,6 +132,7 @@ module rmii_phy_if #(
       .f_rxd_last(f_rrxd_last),
       .f_crc_out(f_rxcrc),
       .f_has_tag(f_rtag),
+      .f_idle_seen(f_ridle),
 `endif
       .clk(clk),
       .rst_n(rst_n),
@@ -145,66 +147,173 @@ module rmii_phy_if #(
 
 `ifdef FORMAL
   localparam int CrcBytes = 4;
-  localparam int MaxData  = MAX_FRAME_BYTES - CrcBytes;
+  localparam int MaxData = MAX_TAGGED_FRAME_BYTES - CrcBytes;  // Largest TX_LEN
+  localparam int PosBits = 12;
+  localparam int MaxWait = 3;  // Clocks between words
 
-  (* anyconst *) logic f_pick;
-  (* anyconst *) logic [$clog2(MAX_FRAME_BYTES)-1:0] f_idx;
+  (* anyconst *) logic [PosBits-1:0] f_idx;  // Any byte position
 
   logic f_past_valid = 1'b0;
-  logic f_in_frame = 1'b0;
-  logic [$clog2(MAX_FRAME_BYTES)-1:0] f_tx_cnt = '0;
-  logic [$clog2(MAX_FRAME_BYTES)-1:0] f_rx_cnt = '0;
-  logic [1:0] f_tx_frame = '0;
-  logic [1:0] f_rx_frame = '0;
-  logic [7:0] f_byte = '0;
-  logic f_have = 1'b0;
+  logic f_in_frame;
+  logic f_have;
+  logic [1:0] f_wait_cnt;
+  logic [1:0] f_tx_frames;
+  logic [1:0] f_rx_frames;
+  logic [PosBits-1:0] f_tx_cnt;
+  logic [PosBits-1:0] f_rx_cnt;
+  logic [PosBits-1:0] f_nd;  // Data bytes so far
+  logic [7:0] f_byte;
   logic f_tx_xfer;
 
   assign f_tx_xfer = tx_valid && tx_ready;
 
   initial assume (!rst_n);
 
-  always @(posedge clk) begin
-    f_past_valid <= 1'b1;
-
-    if (f_past_valid) assume (rst_n);
+  always_comb begin
+    // Changed only in reset
     assume (loopback);
 `ifdef LINE_SPEED_10
     assume (!speed_100);
 `else
     assume (speed_100);
 `endif
-    if (f_past_valid && $past(tx_valid && !tx_ready)) begin
+    // From word_to_bytes
+    if (f_past_valid && f_in_frame) assume (f_wait_cnt < 2'(MaxWait));
+    if (tx_valid && f_tx_cnt == PosBits'(MaxData - 1)) assume (tx_last);
+`ifdef RMII_PHY_IF_COVER
+    if (f_past_valid) assume (rst_n && tx_valid && tx_data == f_idx[7:0]);  // Shorter search only
+`endif
+  end
+
+  always_ff @(posedge clk) begin
+    f_past_valid <= 1'b1;
+    if (f_past_valid && $past(rst_n) && rst_n && $past(tx_valid && !tx_ready)) begin
       assume (tx_valid && tx_data == $past(tx_data) && tx_last == $past(tx_last));
-    end
-    if (f_in_frame) assume (tx_valid);
-    if (tx_valid && f_tx_cnt == $bits(f_tx_cnt)'(MaxData - 1)) assume (tx_last);
-
-    if (rst_n && f_tx_xfer) begin
-      f_in_frame <= !tx_last;
-      f_tx_cnt   <= tx_last ? '0 : f_tx_cnt + 1'b1;
-      if (tx_last && f_tx_frame != '1) f_tx_frame <= f_tx_frame + 1'b1;
-      if (f_tx_frame == {1'b0, f_pick} && f_tx_cnt == f_idx) begin
-        f_byte <= tx_data;
-        f_have <= 1'b1;
-      end
-    end
-
-    if (rst_n && rx_valid) begin
-      f_rx_cnt <= rx_last ? '0 : f_rx_cnt + 1'b1;
-      if (rx_last && f_rx_frame != '1) f_rx_frame <= f_rx_frame + 1'b1;
     end
   end
 
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      f_in_frame <= 1'b0;
+      f_have <= 1'b0;
+      f_wait_cnt <= '0;
+      f_tx_frames <= '0;
+      f_rx_frames <= '0;
+      f_tx_cnt <= '0;
+      f_rx_cnt <= '0;
+      f_nd <= '0;
+    end else begin
+      f_wait_cnt <= (f_in_frame && !tx_valid) ? f_wait_cnt + 1'b1 : '0;
+      if (f_tx_xfer) begin
+        f_in_frame <= !tx_last;
+        f_tx_cnt <= tx_last ? '0 : f_tx_cnt + 1'b1;
+        f_nd <= f_tx_cnt + 1'b1;
+        if (f_tx_cnt == '0) f_tx_frames <= f_tx_frames + 1'b1;
+        if (f_tx_cnt == f_idx) f_byte <= tx_data;
+        f_have <= (f_tx_cnt == f_idx) || (f_have && f_tx_cnt != '0);
+      end
+      if (rx_valid) begin
+        f_rx_cnt <= rx_last ? '0 : f_rx_cnt + 1'b1;
+        if (rx_last) f_rx_frames <= f_rx_frames + 1'b1;
+      end
+    end
+  end
 
 `ifdef RMII_PHY_IF_LINK
-  // Transmitter history
+  // Expected line signal
   localparam logic [2:0] SIdle = 3'd0, SPre = 3'd1, SStart = 3'd2, SData = 3'd3, SPad = 3'd4,
       SCrc = 3'd5, SGap = 3'd6;
 
+  typedef struct packed {
+    logic [2:0] st;
+    logic [1:0] pr;
+    logic [7:0] bc;
+    logic [PosBits-1:0] bp;  // Bytes since start byte
+    logic [7:0] db;
+    logic [31:0] crc;
+  } line_t;
+
+  function automatic logic [7:0] f_line_byte(input line_t s);
+    logic [31:0] fcs;
+    for (int i = 0; i < 32; i++) fcs[i] = ~s.crc[31-i];
+    case (s.st)
+      SPre: f_line_byte = 8'h55;
+      SStart: f_line_byte = 8'hD5;
+      SData: f_line_byte = s.db;
+      SCrc: f_line_byte = fcs[8*s.bc[1:0]+:8];
+      default: f_line_byte = '0;
+    endcase
+  endfunction
+
+  function automatic logic [1:0] f_pair(input line_t s);
+    logic [7:0] b;
+    b = f_line_byte(s);
+    f_pair = b[2*s.pr+:2];
+  endfunction
+
+  function automatic logic f_send(input logic [2:0] st);
+    f_send = (st == SPre) || (st == SStart) || (st == SData) || (st == SPad) || (st == SCrc);
+  endfunction
+
+  localparam int MaxFrameTicks =
+      4 * (PREAMBLE_BYTES + 1 + MaxData + CrcBytes + GAP_BYTES);  // Longest frame and gap
+
+  logic f_rst_gap;  // Gap after reset
+  logic f_gap_end;
+  logic [2:0] f_txs;
+  logic [PosBits-1:0] f_bpos;
+  logic [PosBits-1:0] f_body;
+  line_t f_now;
+  line_t g0;
+  line_t g1;
+  line_t g2;
+  line_t g3;
+  line_t d;  // Pair at receiver
+  logic [15:0] f_busy_ticks;  // Since leaving idle
+
+  assign f_gap_end = f_txstate == SGap && f_txp == 2'd3 && f_txb == 8'(GAP_BYTES - 1);
+  assign f_txs = f_rst_gap ? SIdle : f_txstate;
+  assign f_body = (f_nd < PosBits'(PAD_TO_BYTES)) ? PosBits'(PAD_TO_BYTES) : f_nd;
+  assign f_now = {f_txs, f_txp, f_txb, f_bpos, f_txdb, f_txcrc};
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      f_rst_gap <= 1'b1;
+      f_bpos <= '0;
+      g0 <= '0;
+      g1 <= '0;
+      g2 <= '0;
+      g3 <= '0;
+      f_busy_ticks <= '0;
+    end else if (tick) begin
+      f_busy_ticks <= (f_txstate == SIdle || f_gap_end) ? '0 : f_busy_ticks + 1'b1;
+      g0 <= f_now;
+      g1 <= g0;
+      g2 <= g1;
+      g3 <= g2;
+      if (f_txs == SStart) f_bpos <= '0;
+      else if ((f_txs == SData || f_txs == SPad || f_txs == SCrc) && f_txp == 2'd3) begin
+        f_bpos <= f_bpos + 1'b1;
+      end
+      if (f_gap_end) f_rst_gap <= 1'b0;
+    end
+  end
+
+`ifdef LINE_SPEED_10
+  assign d = g1;
+  wire f_phase0 = (f_cnt == 8'd0);
+  wire [9:0] f_flush = 10'd0;  // Ticks to empty
+`else
+  assign d = g3;
+  wire f_phase0 = 1'b1;
+  wire [9:0] f_flush = 10'd2;  // Ticks to empty
+`endif
+
+  // Residue after k pairs
   logic [5:0] f_kidx;
   logic [31:0] f_kval;
 
+  assign f_kidx = {1'b0, d.bc[1:0], d.pr, 1'b0};
   assign f_kval =
       (f_kidx == 6'd0) ? 32'h00000000 :
       (f_kidx == 6'd2) ? 32'h0D4326D9 :
@@ -221,360 +330,207 @@ module rmii_phy_if #(
       (f_kidx == 6'd24) ? 32'h48647D00 :
       (f_kidx == 6'd26) ? 32'h2813CF6E :
       (f_kidx == 6'd28) ? 32'hAD0C1B61 :
-      (f_kidx == 6'd30) ? 32'hB0F17033 :
-      (f_kidx == 6'd32) ? 32'hC704DD7B :
-      32'h00000000;
+      32'hB0F17033;
 
-  function automatic logic [1:0] f_pts(input logic [2:0] st, input logic [1:0] pr,
-                                       input logic [3:0] bc, input logic [7:0] db,
-                                       input logic [31:0] cr);
-    reg [31:0] s;
-    integer i;
-    for (i = 0; i < 32; i = i + 1) s[i] = ~cr[31-i];
-    case (st)
-      SPre: f_pts = 2'b01;
-      SStart: f_pts = (pr == 2'd3) ? 2'b11 : 2'b01;
-      SData: f_pts = db[2*pr+:2];
-      SCrc: f_pts = s[8*bc[1:0]+2*pr+:2];
-      default: f_pts = 2'b00;
-    endcase
-  endfunction
+  // Type bytes of frame
+  logic [7:0] f_type_high;
+  logic [7:0] f_type_low;
+  logic f_tagged;
+  logic f_too_long;
 
-  function automatic logic f_send(input logic [2:0] st);
-    f_send = (st == SPre) || (st == SStart) || (st == SData) || (st == SPad) || (st == SCrc);
-  endfunction
-
-  function automatic logic [1:0] f_sat1(input logic [1:0] x);
-    f_sat1 = (x == 2'd3) ? 2'd3 : x + 2'd1;
-  endfunction
-
-  function automatic logic [3:0] f_body(input logic [2:0] nd);
-    f_body = (nd < 3'd3) ? 4'd3 : {1'b0, nd};
-  endfunction
-
-  logic f_rst_gap = 1'b1;  // Gap after reset
-  logic [2:0] f_txs;
-
-  assign f_txs = f_rst_gap ? SIdle : f_txstate;
-
-  logic [3:0] f_bpos = '0;
-  logic [1:0] f_wf = '0;
-  logic [2:0] f_nd = '0;
-  logic [2:0] g0_st = '0;
-  logic [1:0] g0_pr = '0;
-  logic [3:0] g0_bc = '0;
-  logic [3:0] g0_bp = '0;
-  logic [1:0] g0_wf = '0;
-  logic [2:0] g0_nd = '0;
-  logic [31:0] g0_crc = '0;
-  logic [7:0] g0_db = '0;
-  logic [2:0] g1_st = '0;
-  logic [1:0] g1_pr = '0;
-  logic [3:0] g1_bc = '0;
-  logic [3:0] g1_bp = '0;
-  logic [1:0] g1_wf = '0;
-  logic [2:0] g1_nd = '0;
-  logic [31:0] g1_crc = '0;
-  logic [7:0] g1_db = '0;
-  logic [2:0] g2_st = '0;
-  logic [1:0] g2_pr = '0;
-  logic [3:0] g2_bc = '0;
-  logic [3:0] g2_bp = '0;
-  logic [1:0] g2_wf = '0;
-  logic [2:0] g2_nd = '0;
-  logic [31:0] g2_crc = '0;
-  logic [7:0] g2_db = '0;
-  logic [2:0] g3_st = '0;
-  logic [1:0] g3_pr = '0;
-  logic [3:0] g3_bc = '0;
-  logic [3:0] g3_bp = '0;
-  logic [1:0] g3_wf = '0;
-  logic [2:0] g3_nd = '0;
-  logic [31:0] g3_crc = '0;
-  logic [7:0] g3_db = '0;
-
-  always @(posedge clk) begin
-    if (!rst_n) begin
-      f_rst_gap <= 1'b1;
-      f_bpos <= '0;
-      f_wf <= '0;
-      f_nd <= '0;
-      g0_st <= '0;
-      g0_pr <= '0;
-      g0_bc <= '0;
-      g0_bp <= '0;
-      g0_wf <= '0;
-      g0_nd <= '0;
-      g0_crc <= '0;
-      g0_db <= '0;
-      g1_st <= '0;
-      g1_pr <= '0;
-      g1_bc <= '0;
-      g1_bp <= '0;
-      g1_wf <= '0;
-      g1_nd <= '0;
-      g1_crc <= '0;
-      g1_db <= '0;
-      g2_st <= '0;
-      g2_pr <= '0;
-      g2_bc <= '0;
-      g2_bp <= '0;
-      g2_wf <= '0;
-      g2_nd <= '0;
-      g2_crc <= '0;
-      g2_db <= '0;
-      g3_st <= '0;
-      g3_pr <= '0;
-      g3_bc <= '0;
-      g3_bp <= '0;
-      g3_wf <= '0;
-      g3_nd <= '0;
-      g3_crc <= '0;
-      g3_db <= '0;
-    end else begin
-      if (f_tx_xfer) f_nd <= f_tx_cnt + 1'b1;
-      if (tick) begin
-        g0_st <= f_txs;
-        g0_pr <= f_txp;
-        g0_bc <= f_txb[3:0];
-        g0_bp <= f_bpos;
-        g0_wf <= f_wf;
-        g0_nd <= f_nd;
-        g0_crc <= f_txcrc;
-        g0_db <= f_txdb;
-        g1_st <= g0_st;
-        g1_pr <= g0_pr;
-        g1_bc <= g0_bc;
-        g1_bp <= g0_bp;
-        g1_wf <= g0_wf;
-        g1_nd <= g0_nd;
-        g1_crc <= g0_crc;
-        g1_db <= g0_db;
-        g2_st <= g1_st;
-        g2_pr <= g1_pr;
-        g2_bc <= g1_bc;
-        g2_bp <= g1_bp;
-        g2_wf <= g1_wf;
-        g2_nd <= g1_nd;
-        g2_crc <= g1_crc;
-        g2_db <= g1_db;
-        g3_st <= g2_st;
-        g3_pr <= g2_pr;
-        g3_bc <= g2_bc;
-        g3_bp <= g2_bp;
-        g3_wf <= g2_wf;
-        g3_nd <= g2_nd;
-        g3_crc <= g2_crc;
-        g3_db <= g2_db;
-        if (f_txs == SStart) f_bpos <= '0;
-        else if ((f_txs == SData || f_txs == SPad || f_txs == SCrc) && f_txp == 2'd3)
-          f_bpos <= f_bpos + 1'b1;
-        if (f_txstate == SGap && f_txp == 2'd3 && f_txb == 8'(GAP_BYTES - 1)) begin
-          f_rst_gap <= 1'b0;
-          if (!f_rst_gap) f_wf <= f_sat1(f_wf);
-        end
-      end
+  always_ff @(posedge clk) begin
+    if (tick && (d.st == SData || d.st == SPad) && d.pr == 2'd3) begin
+      if (d.bp == PosBits'(12)) f_type_high <= f_line_byte(d);
+      if (d.bp == PosBits'(13)) f_type_low <= f_line_byte(d);
     end
   end
 
-`ifdef LINE_SPEED_10
-  wire [2:0] d_st = g1_st;
-  wire [2:0] n_st = g0_st;
-  wire [1:0] d_pr = g1_pr;
-  wire [1:0] n_pr = g0_pr;
-  wire [3:0] d_bc = g1_bc;
-  wire [3:0] n_bc = g0_bc;
-  wire [3:0] d_bp = g1_bp;
-  wire [3:0] n_bp = g0_bp;
-  wire [1:0] d_wf = g1_wf;
-  wire [1:0] n_wf = g0_wf;
-  wire [2:0] d_nd = g1_nd;
-  wire [2:0] n_nd = g0_nd;
-  wire [31:0] d_crc = g1_crc;
-  wire [31:0] n_crc = g0_crc;
-  wire [7:0] d_db = g1_db;
-  wire [7:0] n_db = g0_db;
-  wire f_phase0 = (f_cnt == 8'd0);
-`else
-  wire [2:0] d_st = g3_st;
-  wire [2:0] n_st = g2_st;
-  wire [1:0] d_pr = g3_pr;
-  wire [1:0] n_pr = g2_pr;
-  wire [3:0] d_bc = g3_bc;
-  wire [3:0] n_bc = g2_bc;
-  wire [3:0] d_bp = g3_bp;
-  wire [3:0] n_bp = g2_bp;
-  wire [1:0] d_wf = g3_wf;
-  wire [1:0] n_wf = g2_wf;
-  wire [2:0] d_nd = g3_nd;
-  wire [2:0] n_nd = g2_nd;
-  wire [31:0] d_crc = g3_crc;
-  wire [31:0] n_crc = g2_crc;
-  wire [7:0] d_db = g3_db;
-  wire [7:0] n_db = g2_db;
-  wire f_phase0 = 1'b1;
-`endif
+  assign f_tagged = f_type_high == 8'h81 && f_type_low == 8'h00;
+  assign f_too_long = 32'(f_body) + CrcBytes >
+      ((f_tagged && f_body > PosBits'(13)) ? MAX_TAGGED_FRAME_BYTES : MAX_FRAME_BYTES);
 
-  wire [1:0] f_pk = {1'b0, f_pick};
-  wire [5:0] f_dn = {2'b00, d_bc[1:0], d_pr};
-  assign f_kidx = {f_dn[4:0], 1'b0};
-  wire f_exp_in = (d_st == SData) || (d_st == SPad) || (d_st == SCrc) ||
-      (d_st == SGap && d_bc == 4'd0 && d_pr == 2'd0);
-  wire f_gap2 = (d_st == SGap) && (d_bc == 4'd0) && (d_pr == 2'd1);
-  wire [3:0] f_m = {d_bc[1:0], d_pr};
-  wire [3:0] f_tpos = {f_txb[1:0], f_txp};
-  wire f_post = (f_txs == SData && f_txdl) || f_txs == SPad || f_txs == SCrc || f_txs == SGap;
-  wire [4:0] f_bp5 = {1'b0, d_bp};
-  wire [4:0] f_idx5 = {2'b00, f_idx} + 5'd5;
+  wire f_exp_in = d.st == SData || d.st == SPad || d.st == SCrc ||
+      (d.st == SGap && d.bc == '0 && d.pr == 2'd0);
+  wire f_end = d.st == SGap && d.bc == '0 && d.pr == 2'd1;
+  wire [9:0] f_tpos = {f_txb, f_txp};
+  wire [9:0] f_dpos = {d.bc, d.pr};
+  wire [7:0] f_dbyte = f_line_byte(d);
+  wire [7:0] f_want = f_have ? f_byte : 8'h00;  // Padding is zero
+  wire f_idx_in = f_idx < ((d.st == SCrc || d.st == SGap) ? f_body : d.bp);
 
-  always @(posedge clk) begin
+  always_comb begin
     if (f_past_valid && rst_n) begin
       // Transmitter
       assert (!f_txu);
       assert (f_txstate <= SGap);
-      if (f_rst_gap) assert (f_txstate == SGap);
-      if (f_txstate == SIdle) assert (f_txp == 2'd0 && f_txb == 8'd0);
-      if (f_txs == SPre) assert (f_txb <= 8'd1);
-      if (f_txs == SStart) assert (f_txb == 8'd0);
-      if (f_txstate == SGap) assert (f_txb <= 8'd1);
+      if (f_rst_gap) assert (f_txstate == SGap && f_tx_frames == '0);
+      if (f_txstate == SIdle) assert (f_tpos == '0);
+      if (f_txs == SPre) assert (f_txb < 8'(PREAMBLE_BYTES));
+      if (f_txs == SStart) assert (f_txb == '0);
+      if (f_txstate == SGap) assert (f_txb < 8'(GAP_BYTES));
       if (f_txs == SPre || f_txs == SStart) assert (tx_valid);
       assert (f_in_frame == (f_txs == SData && !f_txdl));
-      if (f_txs == SData && !f_txdl) assert ({1'b0, f_tx_cnt} == f_bpos + 1'b1);
-      else assert (f_tx_cnt == '0);
+      assert (f_tx_cnt == (f_in_frame ? f_nd : '0));
       if (f_txs == SData) begin
-        assert (f_bpos <= 4'd3);
-        assert ({1'b0, f_nd} == f_bpos + 1'b1);
-        assert (f_txb == ((f_bpos >= 4'd2) ? 8'd2 : {4'd0, f_bpos}));
+        assert (f_nd == f_bpos + 1'b1 && f_nd <= PosBits'(MaxData));
+        if (f_in_frame) assert (f_nd < PosBits'(MaxData));
+        assert (f_txb == ((f_bpos >= PosBits'(PAD_TO_BYTES - 1)) ?
+                          8'(PAD_TO_BYTES - 1) : f_bpos[7:0]));
       end
       if (f_txs == SPad) begin
-        assert (f_txb == {4'd0, f_bpos});
-        assert (f_bpos <= 4'd2 && f_nd >= 3'd1 && f_bpos >= {1'b0, f_nd});
+        assert (f_txb == f_bpos[7:0] && f_bpos < PosBits'(PAD_TO_BYTES));
+        assert (f_nd != '0 && f_bpos >= f_nd);
+        assert (f_txticks == 16'({f_bpos - f_nd, f_txp}));
       end
       if (f_txs == SCrc) begin
-        assert (f_nd >= 3'd1 && f_nd <= 3'd4 && f_txb <= 8'd3);
-        assert (f_bpos == f_body(f_nd) + f_txb[3:0]);
+        assert (f_txb < 8'(CrcBytes) && f_bpos == f_body + PosBits'(f_txb));
+      end
+      if (f_txs == SGap) assert (f_bpos == f_body + PosBits'(CrcBytes));
+      if (f_txs == SCrc || f_txs == SGap) assert (f_nd != '0 && f_nd <= PosBits'(MaxData));
+      if (f_txs == SData || f_txs == SPad || f_txs == SCrc || f_txs == SGap) begin
+        assert (f_have == (f_idx < f_nd));
+      end
+      if (f_txs == SData && f_bpos == f_idx) assert (f_txdb == f_byte);
+      if (f_txs == SPre || f_txs == SStart || f_txs == SCrc || f_txstate == SGap) begin
+        assert (f_txticks == 16'(f_tpos));
+      end
+      if (f_in_frame && f_wait_cnt != '0) begin
+`ifdef LINE_SPEED_10
+        assert (f_txp == 2'd0 && f_cnt == 8'(f_wait_cnt));
+`else
+        assert (f_txp == f_wait_cnt);
+`endif
+      end
+
+      // Every frame ends
+      assert (f_busy_ticks < 16'(MaxFrameTicks));
+      if (f_txs == SIdle || f_txs == SPre) assert (f_busy_ticks == 16'(f_tpos));
+      if (f_txs == SStart) assert (f_busy_ticks == 16'(4 * PREAMBLE_BYTES) + 16'(f_tpos));
+      if (f_txs == SData || f_txs == SPad || f_txs == SCrc) begin
+        assert (f_busy_ticks == 16'(4 * PREAMBLE_BYTES + 4) + 16'({f_bpos, f_txp}));
       end
       if (f_txs == SGap) begin
-        assert (f_nd >= 3'd1 && f_nd <= 3'd4);
-        assert (f_bpos == f_body(f_nd) + 4'd4);
+        assert (f_busy_ticks == 16'(4 * PREAMBLE_BYTES + 4) + 16'({f_bpos, 2'd0}) + 16'(f_tpos));
       end
-      assert (f_tx_frame == ((f_wf == 2'd3) ? 2'd3 : (f_post ? f_sat1(f_wf) : f_wf)));
-      if (f_txs == SData && f_wf == f_pk && f_bpos == {1'b0, f_idx})
-        assert (f_have && f_txdb == f_byte);
-      if (f_wf == f_pk) begin
-        if (f_txs == SIdle || f_txs == SPre || f_txs == SStart) assert (!f_have);
-        else assert (f_have == (f_idx < f_nd));
-      end
-      if (f_wf < f_pk) assert (!f_have);
-
-      // State tick counter
-      if (f_txs == SPre || f_txs == SStart || f_txs == SCrc || f_txstate == SGap)
-        assert (f_txticks == {12'd0, f_tpos});
-      if (f_txs == SPad)
-        assert (f_txticks == {10'd0, f_bpos - {1'b0, f_nd}, f_txp});
 
       // Gap counter
-      if (f_rst_gap) assert (f_wf == 2'd0);
-      if (f_rst_gap) assert ({1'b0, f_txlow} + 17'(f_txtq) >= {13'd0, f_tpos});
-      if (f_txstate == SIdle) assert (f_txlow >= 16'(4 * GAP_BYTES - 1) + {15'd0, !f_txtq});
-      if (f_txs == SPre && f_tpos == 4'd0)
-        assert (f_txlow >= 16'(4 * GAP_BYTES) + {15'd0, !f_txtq});
-      if (f_txs == SPre && f_tpos == 4'd1)
-        assert (f_txtq ? f_txlow >= 16'(4 * GAP_BYTES) : f_txlow == 16'd0);
-      if ((f_txs == SPre && f_tpos >= 4'd2) || f_txs == SStart || f_txs == SData ||
-          f_txs == SPad || f_txs == SCrc || (f_txs == SGap && f_tpos == 4'd0))
-        assert (f_txlow == 16'd0);
-      if (f_txs == SGap && f_tpos != 4'd0)
-        assert (f_txlow == {12'd0, f_tpos} - 16'd1 + {15'd0, !f_txtq});
+      if (f_rst_gap) assert (17'(f_txlow) + 17'(f_txtq) >= 17'(f_tpos));
+      if (f_txstate == SIdle) assert (f_txlow >= 16'(4 * GAP_BYTES - 1) + 16'(!f_txtq));
+      if (f_txs == SPre && f_tpos == '0) begin
+        assert (f_txlow >= 16'(4 * GAP_BYTES) + 16'(!f_txtq));
+      end
+      if (f_txs == SPre && f_tpos == 10'd1) begin
+        assert (f_txtq ? f_txlow >= 16'(4 * GAP_BYTES) : f_txlow == '0);
+      end
+      if ((f_txs == SPre && f_tpos >= 10'd2) || f_txs == SStart || f_txs == SData ||
+          f_txs == SPad || f_txs == SCrc || (f_txs == SGap && f_tpos == '0)) begin
+        assert (f_txlow == '0);
+      end
+      if (f_txs == SGap && f_tpos != '0) begin
+        assert (f_txlow == 16'(f_tpos) - 16'd1 + 16'(!f_txtq));
+      end
 
       // Pins and synchronizer
-      assert (phy_tx_en == f_send(g0_st));
-      assert (phy_txd == f_pts(g0_st, g0_pr, g0_bc, g0_db, g0_crc));
-      assert (f_rcrs_last == f_send(d_st));
-      assert (f_rrxd_last == f_pts(d_st, d_pr, d_bc, d_db, d_crc));
+      assert (phy_tx_en == f_send(g0.st));
+      assert (phy_txd == f_pair(g0));
+      assert (f_rcrs_last == (f_send(d.st) || (f_rst_gap && f_tpos <= f_flush)));
+      assert (f_ridle == !(f_rst_gap && f_tpos <= f_flush + 10'd1));
+      assert (f_rrxd_last == f_pair(d));
 `ifdef LINE_SPEED_10
       assert (f_cnt <= 8'd9);
-      if (f_cnt == 8'd0) begin
-        assert (f_rmid == {f_rcrs_last, f_rrxd_last});
-        assert ({f_rcrs, f_rrxd} == {f_rcrs_last, f_rrxd_last});
-      end else if (f_cnt == 8'd1) begin
-        assert (f_rmid == {phy_tx_en, phy_txd});
-        assert ({f_rcrs, f_rrxd} == {f_rcrs_last, f_rrxd_last});
-      end else begin
-        assert (f_rmid == {phy_tx_en, phy_txd});
-        assert ({f_rcrs, f_rrxd} == {phy_tx_en, phy_txd});
-      end
-      if (rx_valid) assert (f_cnt == 8'd0);
+      assert (f_rmid == ((f_cnt == '0) ? {f_rcrs_last, f_rrxd_last} : {phy_tx_en, phy_txd}));
+      assert ({f_rcrs, f_rrxd} ==
+              ((f_cnt <= 8'd1) ? {f_rcrs_last, f_rrxd_last} : {phy_tx_en, phy_txd}));
 `else
-      assert (f_rmid == {f_send(g1_st), f_pts(g1_st, g1_pr, g1_bc, g1_db, g1_crc)});
-      assert (f_rcrs == f_send(g2_st));
-      assert (f_rrxd == f_pts(g2_st, g2_pr, g2_bc, g2_db, g2_crc));
+      assert (f_rmid == {f_send(g1.st) || (f_rst_gap && f_tpos == '0), f_pair(g1)});
+      assert ({f_rcrs, f_rrxd} == {f_send(g2.st) || (f_rst_gap && f_tpos <= 10'd1), f_pair(g2)});
 `endif
 
       // Receiver framing
       assert (f_rif == f_exp_in);
-      if (!f_rif) assert (f_rxp == 2'd0);
-      else assert (f_rxp == d_pr && f_rxb == {4'd0, d_bp});
-      if (d_st == SPre) begin
-        if (f_m == 4'd0) assert (f_rnb[7:6] == 2'b00);
-        else if (f_m == 4'd1) assert (f_rnb[7:4] == 4'b0100);
-        else if (f_m == 4'd2) assert (f_rnb[7:2] == 6'b010100);
-        else if (f_m == 4'd3) assert (f_rnb == 8'h54);
+      assert (f_rxp == (f_exp_in ? d.pr : 2'd0));
+      if (f_exp_in) assert (f_rxb == 16'(d.bp));
+      if (d.st == SPre) begin
+        if (f_dpos == 10'd0) assert (f_rnb[7:6] == 2'b00);
+        else if (f_dpos == 10'd1) assert (f_rnb[7:4] == 4'b0100);
+        else if (f_dpos == 10'd2) assert (f_rnb[7:2] == 6'b010100);
+        else if (f_dpos == 10'd3) assert (f_rnb == 8'h54);
         else assert (f_rnb == 8'h55);
       end
-      if (d_st == SStart) assert (f_rnb == 8'h55);
-      if (f_rif) assert (!f_rtag);
+      if (d.st == SStart) assert (f_rnb == 8'h55);
+      if (d.st == SGap && d.bc == '0) assert (d.bp == f_body + PosBits'(CrcBytes));
+      if (d.st == SCrc) assert (d.bp == f_body + PosBits'(d.bc));
 
       // Checksum link
-      if (d_st == SData || d_st == SPad) assert (f_rxcrc == d_crc);
-      if (d_st == SCrc) assert (f_rxcrc == ((d_crc << f_kidx) ^ f_kval));
-      if (d_st == SGap && d_bc == 4'd0 && d_pr == 2'd0) assert (f_rxcrc == 32'hC704DD7B);
-      if (d_st == SGap) assert (d_bp >= 4'd7 && d_bp <= 4'd8);
+      if (d.st == SData || d.st == SPad) assert (f_rxcrc == d.crc);
+      if (d.st == SCrc) assert (f_rxcrc == ((d.crc << f_kidx) ^ f_kval));
+      if (d.st == SGap && f_dpos == '0) assert (f_rxcrc == 32'hC704DD7B);
+
+      // Byte being received
+      if (d.st == SData || d.st == SPad || d.st == SCrc) begin
+        if (d.pr == 2'd1) assert (f_rnb[7:6] == f_dbyte[1:0]);
+        if (d.pr == 2'd2) assert (f_rnb[7:4] == f_dbyte[3:0]);
+        if (d.pr == 2'd3) assert (f_rnb[7:2] == f_dbyte[5:0]);
+      end
+      if (d.st == SData && d.bp == f_idx) assert (f_have && d.db == f_byte);
+      if (f_exp_in) begin
+        for (int i = 0; i < 5; i++) begin
+          if (f_idx_in && d.bp + PosBits'(i) == f_idx + PosBits'(5)) begin
+            assert (f_rhb[8*i+:8] == f_want);
+          end
+        end
+        if (d.bp == PosBits'(13)) assert (f_rhb[39:32] == f_type_high);
+        assert (f_rtag == (f_tagged && d.bp > PosBits'(13)));
+      end
 
       // Receiver outputs
-      assert (rx_valid == (f_phase0 && ((f_exp_in && d_pr == 2'd0 && d_bp >= 4'd6) || f_gap2)));
-      assert (rx_last == (f_phase0 && f_gap2));
-      assert (!rx_bad);
-      if (f_exp_in)
-        assert ({1'b0, f_rx_cnt} == ((d_bp >= 4'd6) ? d_bp - 4'd5 - {3'd0, rx_valid} : 4'd0));
-      else if (f_gap2) assert ({1'b0, f_rx_cnt} == (rx_valid ? d_bp - 4'd5 : 4'd0));
-      else assert (f_rx_cnt == '0);
-      if (f_exp_in || (f_gap2 && rx_valid) || d_st == SIdle || d_st == SPre || d_st == SStart)
-        assert (f_rx_frame == d_wf);
-      else assert (f_rx_frame == f_sat1(d_wf));
-
-      // Picked byte path
-      if (d_st == SData && d_wf == f_pk && d_bp == {1'b0, f_idx} && f_have)
-        assert (d_db == f_byte);
-      if (f_exp_in && d_wf == f_pk && f_have) begin
-        if (f_bp5 + 5'd0 == f_idx5) assert (f_rhb[7:0] == f_byte);
-        if (f_bp5 + 5'd1 == f_idx5) assert (f_rhb[15:8] == f_byte);
-        if (f_bp5 + 5'd2 == f_idx5) assert (f_rhb[23:16] == f_byte);
-        if (f_bp5 + 5'd3 == f_idx5) assert (f_rhb[31:24] == f_byte);
-        if (f_bp5 + 5'd4 == f_idx5) assert (f_rhb[39:32] == f_byte);
-        if (d_st != SGap && d_bp == {1'b0, f_idx}) begin
-          if (d_pr == 2'd1) assert (f_rnb[7:6] == f_byte[1:0]);
-          if (d_pr == 2'd2) assert (f_rnb[7:4] == f_byte[3:0]);
-          if (d_pr == 2'd3) assert (f_rnb[7:2] == f_byte[5:0]);
-        end
+      assert (rx_valid == (f_phase0 && ((f_exp_in && d.pr == '0 && d.bp >= PosBits'(6)) || f_end)));
+      if (f_exp_in || (f_end && rx_valid)) begin
+        assert (f_rx_cnt == ((d.bp >= PosBits'(6)) ?
+                             d.bp - PosBits'(5) - PosBits'(rx_valid && !f_end) : '0));
+        assert (f_tx_frames == f_rx_frames + 1'b1);
+      end else begin
+        assert (f_rx_cnt == '0);
+        assert (f_tx_frames == f_rx_frames + 2'(f_txs == SData || f_txs == SPad || f_txs == SCrc));
       end
-      if (rx_valid && d_wf == f_pk && f_rx_cnt == f_idx && f_have) assert (rx_data == f_byte);
+    end
+  end
+
+  // Enable covers the frame
+  always_ff @(posedge clk) begin
+    if (f_past_valid && rst_n) begin
+      if (f_tx_xfer || f_in_frame) assert (phy_tx_en);
+      if ($past(rst_n && f_tx_xfer)) assert (phy_tx_en);
+    end
+  end
+
+  // Waiting frame starts
+  always_ff @(posedge clk) begin
+    if (f_past_valid && $past(rst_n && tick && tx_valid && f_txstate == 3'd0)) begin
+      assert (f_txstate == 3'd1);
     end
   end
 `endif
 
-  always @(posedge clk) begin
-    if (f_past_valid && rst_n && rx_valid) begin
-      assert (!rx_bad);
-      assert (f_rx_frame < f_tx_frame || f_rx_frame == '1);
-      if (f_rx_frame == {1'b0, f_pick} && f_rx_cnt == f_idx && f_have) assert (rx_data == f_byte);
-    end
-
-    if (f_past_valid && rst_n) assert (f_tx_cnt < $bits(f_tx_cnt)'(MaxData));
-
+  // Received as sent
+  always_comb begin
     if (f_past_valid && rst_n) begin
-      cover (rx_valid && rx_last && f_rx_frame == 2'd1);
-      cover (rx_valid && f_rx_frame == {1'b0, f_pick} && f_rx_cnt == f_idx && f_have && f_idx == 1);
+`ifdef RMII_PHY_IF_LINK
+      assert (rx_last == (rx_valid && f_rx_cnt == f_body - 1'b1 && !f_in_frame));
+      assert (rx_bad == (rx_last && f_too_long));
+      if (rx_valid && f_rx_cnt == f_idx) assert (rx_data == f_want);
+`endif
+      // Before the next frame
+      if (f_tx_xfer && f_tx_cnt == '0) assert (f_tx_frames == f_rx_frames);
+      if (rx_valid) assert (f_tx_frames == f_rx_frames + 1'b1);
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (f_past_valid && rst_n) begin
+      cover (rx_last && !rx_bad && f_rx_frames == 2'd1);
+      cover (rx_last && rx_bad);
+      cover (rx_valid && f_rx_frames == 2'd1 && f_rx_cnt == f_idx && f_have && f_idx == 1);
     end
   end
 `endif

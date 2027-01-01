@@ -1,8 +1,9 @@
+import os
 import random
 import re
 import zlib
 
-SEED = 1
+SEED = int(os.environ.get("SEED", 1))
 NUM_RANDOM = 12
 NUM_LIMIT = 8
 TB = "tb/rmii_rx_tb.sv"
@@ -16,7 +17,14 @@ IRREGULAR = 0
 ONE_CLOCK = 128
 SFD = (1, 1, 1, 3)
 SFD_AT = 2 + 4 * 7
+TAIL_BYTES = 24
 SPEED_GAP = 12
+RX_GAP = 23  # Pairs
+QUIET_CLKS = 45  # After bench reset
+
+# Rule numbers of rmii_checker
+IDLE_ZERO, PAIR_HELD, FIRST_PAIR, PREAMBLE, FALSE_CARRIER, NIBBLE_END, TOGGLE, GAP = range(1, 9)
+NOT_FRAMED = {FIRST_PAIR, PREAMBLE, FALSE_CARRIER, NIBBLE_END, TOGGLE}
 
 
 def tb_param(tb, name):
@@ -73,6 +81,43 @@ def quiet_dibits(rng, n):
     return dibits
 
 
+# Rules broken on purpose
+def broken_rules(kw):
+    rules = set()
+    if kw.get("junk") or "sfd" in kw:
+        rules |= NOT_FRAMED
+    if any(kw.get("idle", ())):
+        rules.add(IDLE_ZERO)
+    if kw.get("dribble") or kw.get("tail") or kw.get("nibble_inside") or kw.get("nibble_after"):
+        rules.add(NIBBLE_END)
+    if kw.get("rst_at"):
+        rules |= {NIBBLE_END, PAIR_HELD}
+    return rules
+
+
+def low_pairs(pins, order):
+    count = 0
+    for crs, dibit in pins[::order]:
+        if crs and (dibit or order < 0):
+            break
+        count += 1
+    return count
+
+
+# Idle pins end inside next frame
+def add_idle_rules(frames):
+    gap, dibit = RX_GAP, 0
+    for f in frames:
+        if gap + low_pairs(f["pins"], 1) < RX_GAP:
+            f["broken"].add(GAP)
+        if dibit:
+            f["broken"].add(IDLE_ZERO)
+        if f["rst_at"] and not f["rst_len"]:
+            gap, dibit = QUIET_CLKS // max(f["div"], 1), 0
+        else:
+            gap, dibit = low_pairs(f["pins"], -1), f["pins"][-1][1]
+
+
 def make_frame(rng, n, div, **kw):
     data = bytearray(rng.randrange(256) for _ in range(n))
     if kw.get("low_pairs"):
@@ -82,6 +127,8 @@ def make_frame(rng, n, div, **kw):
         data[at], data[at + 1] = TAG
         if "tag_flip" in kw:
             data[at + kw["tag_flip"] // 8] ^= 1 << kw["tag_flip"] % 8
+    for at in kw.get("sfd_bytes", ()):
+        data[at] = 0xD5
     if "tag_at" in kw:
         at, tries = kw["tag_at"], 0
         data[at : at + 2] = TAG[: max(0, n - at)]
@@ -129,15 +176,15 @@ def make_frame(rng, n, div, **kw):
         "bits": bits,
         "rst_at": kw.get("rst_at", 0),
         "rst_len": 0,
+        "broken": broken_rules(kw),
     }
 
 
 def reset_frame(rng, n, div, rst_at, rst_len, **kw):
     frame = make_frame(rng, n, div, **kw)
-    if rst_at + rst_len > SFD_AT:
-        while has_sfd([d for _, d in frame["pins"][rst_at + rst_len % ONE_CLOCK :]]):
-            frame = make_frame(rng, n, div, **kw)
-        frame["bits"] = []
+    frame["bits"] = []
+    if rst_len == ONE_CLOCK:  # Reset stretches a pair
+        frame["broken"] |= NOT_FRAMED | {GAP, IDLE_ZERO}
     return {**frame, "rst_at": rst_at, "rst_len": rst_len}
 
 
@@ -168,7 +215,8 @@ def make_frames(rng):
         plan += [(n - 4, {"tag": True}) for n in (204, 205, 1522, 1523)]
         plan += [
             (1, {}),
-            (60, {"preamble": 12}),
+            *((60, {"preamble": k}) for k in range(8, 13)),
+            *((60, {"lead": k}) for k in range(7)),
             (60, {"preamble": 1, "lead": 0}),
             (60, {"preamble": 0}),
             (60, {"no_body": True}),
@@ -344,6 +392,26 @@ def make_start_frames(rng, lo):
     return frames
 
 
+def make_tail_frames(rng, lo):
+    n = max(lo, TAIL_BYTES)
+    frames = []
+    for div in (1, 3, 10, IRREGULAR):
+        for toggles in (0, 2 * n):
+            for sfd_at in (4, 9, n - 10):
+                # Start byte after reset
+                for rst_at in range(SFD_AT + 4 * sfd_at - 8, SFD_AT + 4 * sfd_at + 4):
+                    kw = {"toggles": toggles, "sfd_bytes": (sfd_at, sfd_at + 1)}
+                    rst_len = rng.choice((1, 2, 3, ONE_CLOCK))
+                    frame = reset_frame(rng, n - 4, div, rst_at, rst_len, **kw)
+                    if rst_at % 2:
+                        dip = rst_at + rst_len % ONE_CLOCK
+                        frame["pins"][dip] = (0, frame["pins"][dip][1])
+                        frame["broken"] |= NOT_FRAMED | {GAP, IDLE_ZERO}
+                    frames.append(frame)
+                    frames.append(make_frame(rng, lo - 4, div))
+    return frames
+
+
 def make_limit_frames(rng, hi):
     return [make_frame(rng, n - 4, IRREGULAR) for n in (hi, hi + 1) * NUM_LIMIT]
 
@@ -376,6 +444,8 @@ def main():
         frames += make_start_frames(late, limits[0])
         frames += make_limit_frames(late, limits[1])
         frames += make_toggle_frames(random.Random(SEED), limits[0])
+        frames += make_tail_frames(random.Random(SEED), limits[0])
+        add_idle_rules(frames)
         outs = [o for f in frames for o in expected(f, *limits)]
         with (
             open(f"tb/rmii_rx_frames{suffix}.hex", "w") as frame_file,
@@ -383,22 +453,25 @@ def main():
             open(f"tb/rmii_rx_expect{suffix}.hex", "w") as expect_file,
         ):
             for f in frames:
-                fields = (f["rst_len"], f["div"], f["phase"], len(f["pins"]), f["rst_at"])
-                frame_file.write("{:02x}{:02x}{:02x}{:04x}{:04x}\n".format(*fields))
+                broken = sum(1 << rule for rule in f["broken"])
+                fields = (broken, f["rst_len"], f["div"], f["phase"], len(f["pins"]), f["rst_at"])
+                frame_file.write("{:04x}{:02x}{:02x}{:02x}{:04x}{:04x}\n".format(*fields))
                 pin_file.writelines(f"{crs << 2 | d:x}\n" for crs, d in f["pins"])
             for b, last, bad in outs:
                 expect_file.write(f"{bad << 1 | last:x}{b:02x}\n")
         sizes += (
-            (f"{prefix}NumFrames", len(frames)),
-            (f"{prefix}NumPins", sum(len(f["pins"]) for f in frames)),
-            (f"{prefix}NumOut", len(outs)),
+            (f"{prefix}MaxFrames", len(frames)),
+            (f"{prefix}MaxPins", sum(len(f["pins"]) for f in frames)),
+            (f"{prefix}MaxOut", len(outs)),
         )
 
+    with open("tb/rmii_rx_counts.hex", "w") as count_file:
+        count_file.writelines(f"{n:08x}\n" for n in (SEED, *(value for _, value in sizes)))
     for name, value in sizes:
-        if tb_param(tb, name) != value:
-            raise SystemExit(f"set {name} = {value} in {TB}")
+        if tb_param(tb, name) < value:
+            raise SystemExit(f"set {name} to at least {value} in {TB}")
 
-    print(", ".join(f"{name} {value}" for name, value in sizes))
+    print(f"seed {SEED}, " + ", ".join(f"{name} {value}" for name, value in sizes))
 
 
 if __name__ == "__main__":

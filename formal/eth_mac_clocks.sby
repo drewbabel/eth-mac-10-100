@@ -1,0 +1,56 @@
+[tasks]
+prove
+cover
+late
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 80
+late: mode bmc
+late: depth 40
+late: expect fail
+multiclock on
+
+[engines]
+prove: smtbmc bitwuzla
+late: smtbmc bitwuzla
+cover: smtbmc bitwuzla
+
+[script]
+late: read -define LATE_IDLE
+read -sv pulse_sync.sv
+read -formal fifo_reset.sv
+read -sv eth_mac_regs.sv
+read -sv mm_to_stream.sv
+read -sv word_to_bytes.sv
+read -sv bytes_to_word.sv
+read -sv addr_filter.sv
+read -sv rx_trigger.sv
+read -sv eth_mac.sv
+read -formal eth_mac_clocks_stubs.sv
+hierarchy -check -top eth_mac
+proc
+flatten
+expose eth_mac/w:line_rst_n eth_mac/w:host_rst_n eth_mac/w:line_tx_*
+expose eth_mac/w:u_tx_fifo.f_* eth_mac/w:u_tx_idle_sync.* eth_mac/w:u_line.f_open*
+expose eth_mac/w:u_mm_to_stream.* eth_mac/w:u_splitter.* eth_mac/w:tx_*
+expose eth_mac/w:u_fifo_reset.*_ff eth_mac/w:u_ctrl_sync.* eth_mac/w:u_filter_sync.*
+expose eth_mac/w:reg_* eth_mac/w:speed_100 eth_mac/w:loopback eth_mac/w:station_addr
+expose eth_mac/w:all_multicast eth_mac/w:promiscuous
+read -formal eth_mac_clocks_props.sv
+prep -top eth_mac_clocks_props
+
+[files]
+rtl/pulse_sync.sv
+rtl/fifo_reset.sv
+rtl/eth_mac_regs.sv
+rtl/mm_to_stream.sv
+rtl/word_to_bytes.sv
+rtl/bytes_to_word.sv
+rtl/addr_filter.sv
+rtl/rx_trigger.sv
+rtl/eth_mac.sv
+formal/eth_mac_clocks_stubs.sv
+formal/eth_mac_clocks_props.sv

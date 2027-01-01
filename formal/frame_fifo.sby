@@ -1,33 +1,40 @@
 [tasks]
-prove
+prove any
+prove_len: any len
+prove_sram: any sram
+prove_sram_len: any sram len
+prove_every_word: every
+prove_every_word_len: every len
 cover
-prove_len: prove len
 cover_len: cover len
-prove_reset: prove reset
-prove_reset_len: prove reset len
 
 [options]
-prove: mode prove
+any: mode prove
+any: depth 3
+every: mode prove
+every: depth 3
 cover: mode cover
-cover: depth 40
+cover: depth 60
 multiclock on
 
 [engines]
-prove: smtbmc z3
-prove: abc pdr
-cover: smtbmc yices
+smtbmc bitwuzla
 
 [script]
-reset: read -define FRAME_FIFO_RESET
+any: read -define FRAME_FIFO_ANY_WORD
+sram: read -define ETH_MAC_SRAM
 read -formal synchronizer.sv
+sram: read -formal sram_512x33_2p.sv
 read -formal fifomem.sv
 read -formal frame_fifo.sv
-len: chparam -set WIDTH 11 -set DEPTH 4 -set LEN_ENTRIES 1 frame_fifo
-~len: chparam -set WIDTH 1 -set DEPTH 4 frame_fifo
+any: chparam -set WIDTH 32 -set DEPTH 512 frame_fifo
+every: chparam -set WIDTH 32 -set DEPTH 8 frame_fifo
+cover: chparam -set WIDTH 11 -set DEPTH 4 frame_fifo
+len: chparam -set LEN_ENTRIES 1 frame_fifo
 prep -top frame_fifo
-memory_map
 
 [files]
 rtl/synchronizer.sv
 rtl/fifomem.sv
 rtl/frame_fifo.sv
+formal/sram_512x33_2p.sv

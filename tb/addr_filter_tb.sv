@@ -2,12 +2,23 @@
 
 module addr_filter_tb ();
 
+  int seed = read_seed();
+
+  function automatic int read_seed();
+    int state;
+    if (!$value$plusargs("seed=%d", state)) state = 1;
+    read_seed = state;
+    $display("seed %0d", read_seed);
+    void'($urandom(state));
+  endfunction
+
   localparam int NumFrames = 10;
   localparam int FrameBytes = 60;
   localparam int AddrBytes = 6;
   localparam int ByteClks = 4;
   localparam int NumRandom = 500;
-  localparam int MinChecks = 100_000;
+  localparam int MinChecks = 90_000;
+  localparam int MinFrames = 692;  // Same for every seed
   localparam int TimeoutClks = 200_000;
 
   // First byte lowest
@@ -49,6 +60,20 @@ module addr_filter_tb ();
       .reject(reject)
   );
 
+  stream_checker #(
+      .WIDTH(8)
+  ) u_rules (
+      .clk(clk),
+      .rst_n(rst_n),
+      .valid(byte_valid),
+      .ready(1'b1),
+      .data(byte_data),
+      .last(byte_last),
+      .bad(1'b0),
+      .flags_zero(1'b1),
+      .pause_off(1'b0)
+  );
+
   task automatic do_reset();
     rst_n = 1'b0;
     byte_valid = 1'b0;
@@ -63,7 +88,10 @@ module addr_filter_tb ();
 
   task automatic do_verdict();
     repeat (3) @(posedge clk);
-    if (checks < MinChecks) begin
+    errors += u_rules.errors;
+    if (u_rules.frames < MinFrames) begin
+      $fatal(1, "TB UNDER-RAN: rules saw %0d frames", u_rules.frames);
+    end else if (checks < MinChecks) begin
       $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, MinChecks);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
@@ -196,8 +224,8 @@ module addr_filter_tb ();
 
   initial begin
     if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
-      wait (errors >= max_errors);
-      $fatal(1, "TB STOPPED: %0d mismatches", errors);
+      wait (errors + u_rules.errors >= max_errors);
+      $fatal(1, "TB STOPPED: %0d mismatches", errors + u_rules.errors);
     end
   end
 

@@ -1,0 +1,22 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 30
+
+[engines]
+prove: smtbmc z3
+prove: abc pdr
+cover: smtbmc yices
+
+[script]
+read -sv tick_gen.sv
+read -formal tick_gen_props.sv
+prep -top tick_gen_props
+
+[files]
+rtl/tick_gen.sv
+formal/tick_gen_props.sv

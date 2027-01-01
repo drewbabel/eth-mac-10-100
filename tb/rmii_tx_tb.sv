@@ -2,6 +2,21 @@
 
 module rmii_tx_tb ();
 
+  int seed = read_seed();
+  logic [31:0] count_mem[8];
+
+  function automatic int read_seed();
+    int state;
+    $readmemh("tb/rmii_tx_counts.hex", count_mem);
+    read_seed = int'(count_mem[0]);
+    $display("seed %0d", read_seed);
+    if ($value$plusargs("seed=%d", state) && state != read_seed) begin
+      $fatal(1, "vectors made with seed %0d, not %0d", read_seed, state);
+    end
+    state = read_seed;
+    void'($urandom(state));
+  endfunction
+
   localparam int PreambleBytes = 7;
   localparam int PadToBytes = 60;
   localparam int GapBytes = 12;
@@ -12,33 +27,32 @@ module rmii_tx_tb ();
   localparam int SmallPadToBytes = 3;
   localparam int SmallGapBytes = 2;
   localparam int NumFrames = 195;
-  localparam int NumBytes = 23841;
-  localparam int NumPairs = 114836;
-  localparam int AltNumPairs = 103544;
-  localparam int SmallNumPairs = 91072;
-  localparam int NumSentPairs = 98148;
-  localparam int AltNumSentPairs = 90348;
-  localparam int SmallNumSentPairs = 81388;
-
-  // Frames without reset
-  localparam int MinChecks = NumSentPairs + AltNumSentPairs + SmallNumSentPairs;
+  localparam int MaxBytes = 35000;
+  localparam int MaxPairs = 160000;
+  localparam int AltMaxPairs = 150000;
+  localparam int SmallMaxPairs = 135000;
   localparam int MinFrames = 3 * NumFrames;
   localparam int TimeoutClks = 800_000;
 
   int checks;
   int pair_checks;
   int frames;
+  int rule_frames;
+  int rule_errors;
   int errors;
   int max_errors;
+  int min_checks;
+  int min_rule_frames;
 
   rmii_tx_bench #(
       .PREAMBLE_BYTES(PreambleBytes),
       .PAD_TO_BYTES(PadToBytes),
       .GAP_BYTES(GapBytes),
       .NUM_FRAMES(NumFrames),
-      .NUM_BYTES(NumBytes),
-      .NUM_PAIRS(NumPairs),
+      .MAX_BYTES(MaxBytes),
+      .MAX_PAIRS(MaxPairs),
       .FRAMES_FILE("tb/rmii_tx_frames.hex"),
+      .PAIR_COUNT(2),
       .EXPECT_FILE("tb/rmii_tx_expect.hex")
   ) std_bench ();
 
@@ -47,9 +61,10 @@ module rmii_tx_tb ();
       .PAD_TO_BYTES(AltPadToBytes),
       .GAP_BYTES(AltGapBytes),
       .NUM_FRAMES(NumFrames),
-      .NUM_BYTES(NumBytes),
-      .NUM_PAIRS(AltNumPairs),
+      .MAX_BYTES(MaxBytes),
+      .MAX_PAIRS(AltMaxPairs),
       .FRAMES_FILE("tb/rmii_tx_frames_alt.hex"),
+      .PAIR_COUNT(4),
       .EXPECT_FILE("tb/rmii_tx_expect_alt.hex")
   ) alt_bench ();
 
@@ -58,20 +73,32 @@ module rmii_tx_tb ();
       .PAD_TO_BYTES(SmallPadToBytes),
       .GAP_BYTES(SmallGapBytes),
       .NUM_FRAMES(NumFrames),
-      .NUM_BYTES(NumBytes),
-      .NUM_PAIRS(SmallNumPairs),
+      .MAX_BYTES(MaxBytes),
+      .MAX_PAIRS(SmallMaxPairs),
       .FRAMES_FILE("tb/rmii_tx_frames_small.hex"),
+      .PAIR_COUNT(6),
       .EXPECT_FILE("tb/rmii_tx_expect_small.hex")
   ) small_bench ();
 
+  assign rule_frames = std_bench.u_rules.tx_frames + alt_bench.u_rules.tx_frames +
+      small_bench.u_rules.tx_frames;
+  assign rule_errors = std_bench.u_rules.tx_errors + alt_bench.u_rules.tx_errors +
+      small_bench.u_rules.tx_errors;
+
   task automatic do_verdict();
     checks = std_bench.checks + alt_bench.checks + small_bench.checks;
-    errors = std_bench.errors + alt_bench.errors + small_bench.errors;
+    errors = std_bench.errors + alt_bench.errors + small_bench.errors + rule_errors;
     pair_checks = std_bench.pair_checks + alt_bench.pair_checks + small_bench.pair_checks;
     frames = std_bench.mon_frame + alt_bench.mon_frame + small_bench.mon_frame;
-    if (pair_checks < MinChecks || frames < MinFrames) begin
+    // Frames without reset
+    min_checks = int'(count_mem[3] + count_mem[5] + count_mem[7]);
+    min_rule_frames = std_bench.whole_frames + alt_bench.whole_frames + small_bench.whole_frames;
+    if (pair_checks < min_checks || frames < MinFrames) begin
       $fatal(1, "TB UNDER-RAN: %0d pair checks and %0d frames, expected at least %0d and %0d",
-             pair_checks, frames, MinChecks, MinFrames);
+             pair_checks, frames, min_checks, MinFrames);
+    end else if (rule_frames < min_rule_frames) begin
+      $fatal(1, "TB UNDER-RAN: %0d frames by the rules, expected at least %0d", rule_frames,
+             min_rule_frames);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -95,9 +122,9 @@ module rmii_tx_tb ();
 
   initial begin
     if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
-      wait (std_bench.errors + alt_bench.errors + small_bench.errors >= max_errors);
+      wait (std_bench.errors + alt_bench.errors + small_bench.errors + rule_errors >= max_errors);
       $fatal(1, "TB STOPPED: %0d mismatches",
-             std_bench.errors + alt_bench.errors + small_bench.errors);
+             std_bench.errors + alt_bench.errors + small_bench.errors + rule_errors);
     end
   end
 
@@ -108,8 +135,9 @@ module rmii_tx_bench #(
     parameter int PAD_TO_BYTES = 60,
     parameter int GAP_BYTES = 12,
     parameter int NUM_FRAMES = 1,
-    parameter int NUM_BYTES = 1,
-    parameter int NUM_PAIRS = 1,
+    parameter int MAX_BYTES = 1,
+    parameter int MAX_PAIRS = 1,
+    parameter int PAIR_COUNT = 2,
     parameter string FRAMES_FILE = "tb/rmii_tx_frames.hex",
     parameter string EXPECT_FILE = "tb/rmii_tx_expect.hex"
 ) ();
@@ -121,10 +149,12 @@ module rmii_tx_bench #(
   localparam int PairsPerByte = 4;
   localparam int GapTicks = GAP_BYTES * PairsPerByte;
   localparam int EndClks = 1000;
+  localparam int CrcBytes = 4;
+  localparam int MaxFrameBytes = 1518;
   localparam int NeverTick = 32'h7FFF_FFFF;
 
   logic clk = 0;
-  logic rst_n;
+  logic rst_n = 1'b1;  // First reset has edge
   logic tick;
   logic tx_valid;
   logic tx_ready;
@@ -133,9 +163,10 @@ module rmii_tx_bench #(
   logic phy_tx_en;
   logic [1:0] phy_txd;
 
-  logic [7:0] data_mem[NUM_BYTES];
+  logic [7:0] data_mem[MAX_BYTES];
   logic [127:0] frame_mem[NUM_FRAMES];
-  logic [1:0] expect_mem[NUM_PAIRS];
+  logic [1:0] expect_mem[MAX_PAIRS];
+  logic [31:0] count_mem[8];
   int byte_offset[NUM_FRAMES];
   int pair_offset[NUM_FRAMES];
 
@@ -144,9 +175,11 @@ module rmii_tx_bench #(
   int ticks = 0;
   int rst_tick = NeverTick;
   int taken = 0;
+  int whole_frames = 0;
   logic irregular_tick = 1'b0;
+  logic off_edge;  // Around falling edge
   logic tick_q = 1'b1;
-  logic rst_q = 1'b1;
+  logic rst_q = 1'b0;
   logic started = 1'b0;
   logic done = 1'b0;
 
@@ -163,6 +196,7 @@ module rmii_tx_bench #(
   always #5 clk = ~clk;
 
   // Div 0 ticks irregularly
+  assign #2 off_edge = clk;
   assign tick = (div == 0) ? irregular_tick : (tick_cnt == div - 1);
 
   rmii_tx #(
@@ -172,13 +206,33 @@ module rmii_tx_bench #(
   ) dut (
       .clk(clk),
       .rst_n(rst_n),
-      .tick(tick),
+      .tick(tick && !off_edge),
       .tx_valid(tx_valid),
       .tx_ready(tx_ready),
       .tx_data(tx_data),
       .tx_last(tx_last),
       .phy_tx_en(phy_tx_en),
       .phy_txd(phy_txd)
+  );
+
+  // Pairs start after ticks
+  rmii_checker #(
+      .PREAMBLE_BYTES(PREAMBLE_BYTES),
+      .MIN_FRAME_BYTES(PAD_TO_BYTES + CrcBytes),
+      .GAP_BITS(8 * GAP_BYTES)
+  ) u_rules (
+      .clk(clk),
+      .clk_en(tick_q || !rst_n),
+      .rst_n(rst_n),
+      .tx_pair_clks(8'd1),
+      .tx_en(phy_tx_en),
+      .txd(phy_txd),
+      .tx_long(int'(frame_mem[mon_frame][95:80]) + CrcBytes > MaxFrameBytes),
+      .tx_cut(frame_mem[mon_frame][79:64] != '0),
+      .rx_pair_clks(8'd1),
+      .crs_dv(1'b0),
+      .rxd(2'b00),
+      .rx_off('0)
   );
 
   task automatic do_idle();
@@ -213,6 +267,7 @@ module rmii_tx_bench #(
     int resume;
     div = int'(frame_mem[f][127:120]);
     repeat (int'(frame_mem[f][111:96])) @(posedge clk);
+    if (rst_at == 0) whole_frames++;
     if (rst_at != 0) begin
       wait (mon_frame == f);
       rst_tick = ticks + rst_at;
@@ -244,9 +299,10 @@ module rmii_tx_bench #(
   endtask  // Automatic
 
   initial begin
-    $readmemh("tb/rmii_tx_data.hex", data_mem);
+    $readmemh("tb/rmii_tx_counts.hex", count_mem);
+    $readmemh("tb/rmii_tx_data.hex", data_mem, 0, int'(count_mem[1]) - 1);
     $readmemh(FRAMES_FILE, frame_mem);
-    $readmemh(EXPECT_FILE, expect_mem);
+    $readmemh(EXPECT_FILE, expect_mem, 0, int'(count_mem[PAIR_COUNT]) - 1);
     byte_offset[0] = 0;
     pair_offset[0] = 0;
     for (int f = 1; f < NUM_FRAMES; f++) begin
@@ -304,7 +360,7 @@ module rmii_tx_bench #(
           check("gap", 32'(gap_ticks >= GapTicks), 32'd1);
           // Next frame waited
           if (!gap_idle && gap_taken < GapTicks - PairsPerByte)
-            check("gap bytes", 32'(gap_ticks / PairsPerByte), 32'(GAP_BYTES));
+            check("gap pairs", 32'(gap_ticks), 32'(GapTicks + 1));
           mon_pair <= pair_offset[mon_frame] + 1;
           mon_cnt  <= 1;
           check("pair", 32'(phy_txd), 32'(expect_mem[pair_offset[mon_frame]]));

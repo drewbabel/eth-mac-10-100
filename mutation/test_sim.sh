@@ -30,7 +30,7 @@ fi
 
 files=mutated.v
 [ ! -f wrapper.sv ] || files="mutated.v wrapper.sv"
-if ! iverilog -g2012 -s $tb -y $PRJDIR/rtl -Y .sv -o sim $files tb/$tb.sv; then
+if ! iverilog -g2012 -s $tb -y $PRJDIR/rtl -y $PRJDIR/include -y $PRJDIR/tb -Y .sv -o sim $files tb/$tb.sv; then
   result=ERROR
 elif [ -f wrapper.sv ] && ! grep -q g_mutated sim; then
   result=ERROR

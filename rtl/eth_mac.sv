@@ -33,11 +33,15 @@ module eth_mac #(
 
   localparam int MinFifoBytes = 1524;  // Full frame and length
 
+`ifndef QUARTUS
   if (FIFO_DEPTH < MinFifoBytes) begin : g_depth_check
     $error("FIFO_DEPTH has to hold a full-size frame and its length word");
   end
+`endif
 
+  logic bus_rst_n;
   logic line_rst_n;
+  logic host_up;
   logic host_rst_n;
 
   logic write_tx_len;
@@ -60,6 +64,7 @@ module eth_mac #(
   logic tx_open;
   logic tx_frame_open;
   logic tx_drained;
+  logic tx_drained_q;
   logic line_tx_idle;
   logic line_tx_idle_sync;
   logic tx_idle;
@@ -109,6 +114,8 @@ module eth_mac #(
   logic reg_loopback;
   logic reg_rx_en;
   logic rx_trigger_en;
+  logic reg_reset;
+  logic trigger;
   logic speed_100;
   logic loopback;
   logic rx_en;
@@ -120,15 +127,21 @@ module eth_mac #(
   logic all_multicast;
   logic promiscuous;
 
+  // Glitch free flop output
+  assign bus_rst_n = hrst_n && !reg_reset;
+
   // Both sides reset together
   fifo_reset u_fifo_reset (
       .clk(clk),
       .rst_n(rst_n),
       .hclk(hclk),
-      .hrst_n(hrst_n),
+      .hrst_n(bus_rst_n),
       .line_rst_n(line_rst_n),
-      .host_rst_n(host_rst_n)
+      .host_rst_n(host_up)
   );
+
+  // Timed in hclk
+  assign host_rst_n = host_up && !reg_reset;
 
   eth_mac_regs u_regs (
       .hclk(hclk),
@@ -147,10 +160,12 @@ module eth_mac #(
       .rx_trigger_en(rx_trigger_en),
       .all_multicast(reg_all_multicast),
       .promiscuous(reg_promiscuous),
+      .reset(reg_reset),
       .station_addr(reg_station_addr),
       .tx_fits(tx_fits && tx_open),
       .tx_idle(tx_idle),
       .rx_valid(rx_valid),
+      .rx_skipping(rx_skipping),
       .rx_in_frame(rx_in_frame),
       .rx_data(rx_rd_data),
       .set_tx_err(set_tx_err),
@@ -292,7 +307,10 @@ module eth_mac #(
       .q(line_tx_idle_sync)
   );
 
-  assign tx_idle = !tx_frame_open && tx_drained && line_tx_idle_sync;
+  // Line idle falls first
+  always_ff @(posedge hclk) tx_drained_q <= tx_drained;
+
+  assign tx_idle = !tx_frame_open && tx_drained && tx_drained_q && line_tx_idle_sync;
 
   addr_filter u_addr_filter (
       .clk(clk),
@@ -403,7 +421,7 @@ module eth_mac #(
   pulse_sync u_rx_full_sync (
       .src_clk(clk),
       .src_rst_n(line_rst_n),
-      .src_pulse(drop_rx_full && !rx_word_reject),
+      .src_pulse(drop_rx_full),
       .dst_clk(hclk),
       .dst_rst_n(host_rst_n),
       .dst_pulse(set_rx_full)
@@ -453,8 +471,10 @@ module eth_mac #(
       .rx_valid(rx_valid),
       .rx_rd_data(rx_rd_data),
       .rx_in_frame(rx_in_frame),
-      .trigger(rx_trigger)
+      .trigger(trigger)
   );
+
+  assign rx_trigger = trigger && !reg_reset;
 
 endmodule
 

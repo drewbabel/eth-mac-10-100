@@ -1,5 +1,9 @@
 #   make MOD=<module>           		compile rtl/ + that tb, run (test FAIL exits nonzero)
 #   make MOD=<module> MAX_ERRORS=<n>	stop after n mismatches
+#   make MOD=<module> SEED=<n>   		run with random seed n (default 1)
+#   make MOD=<module> WAVES=0   		run without writing tb.vcd
+#   make MOD=eth_mac SRAM=1       		run with the compiled memory macro model
+#   make MOD=eth_mac HCLK_HALF=<n>	HCLK of 250/n MHz, n from 2 to 108
 #   make wave MOD=<module>        		same, then open the waveform in surfer (opens even on FAIL)
 #   make view MOD=<module>         		open testbench waveform in surfer (error if .vcd missing)
 #   make formal MOD=<module>  		    run every SymbiYosys task in formal/$(MOD).sby (FAIL exits nonzero)
@@ -7,14 +11,20 @@
 #   make formal view MOD=<module>  		open the last proof waveform
 #   make mutate MOD=<module>  		    run the testbench and proof on 100 mutations
 #   make mutate MOD=<module> SIZE=<n>	same on n mutations, SIZE=all for every one
+#   make coverage MOD=<module>    		run in Verilator from random start values, print coverage
+#   make peer                   		run cocotbext-eth and LiteEth against the whole MAC
 #   make trace MOD=<module>    		    print a formal counterexample as text
 #   make clean                  		delete build artifacts (build/, *.vcd)
 
 RTL := $(wildcard rtl/*.sv)
 TB  := $(firstword $(wildcard tb/$(MOD)_tb.sv))
+CHECKERS := $(wildcard include/*_checker.sv)
+MACRO := $(if $(SRAM)$(filter sram_512x33_2p,$(MOD)),include/sram_512x33_2p.sv)
 SIM := build/sim
 WAVE_STATE := tb/$(MOD).ron
 REF := $(wildcard tb/$(MOD)_ref.py)
+SEED ?= 1
+export SEED
 FORMAL := formal/$(MOD).sby
 OPEN_FORMAL := $(and $(filter formal,$(MAKECMDGOALS)),$(filter wave view,$(MAKECMDGOALS)))
 
@@ -22,8 +32,28 @@ run:
 	@test -n "$(MOD)" || { echo "usage: make MOD=<module>"; exit 1; }
 	@mkdir -p build
 	$(if $(REF),python3 $(REF))
-	iverilog -g2012 -s $(MOD)_tb -o $(SIM) $(RTL) $(TB)
-	vvp $(SIM) $(if $(MAX_ERRORS),+max_errors=$(MAX_ERRORS))
+	iverilog -g2012 -s $(MOD)_tb -o $(SIM) $(if $(SRAM),-DETH_MAC_SRAM) $(MACRO) $(RTL) $(CHECKERS) $(TB)
+	vvp $(SIM) $(if $(filter 0,$(WAVES)),-none) +seed=$(SEED) $(if $(MAX_ERRORS),+max_errors=$(MAX_ERRORS)) $(if $(HCLK_HALF),+hclk_half=$(HCLK_HALF))
+
+peer:
+	python3 tb/peer/run.py --speed 100
+	python3 tb/peer/run.py --speed 10
+
+COVERAGE := build/coverage/$(MOD)
+START ?= 1
+
+coverage:
+	@test -n "$(MOD)" || { echo "usage: make coverage MOD=<module>"; exit 1; }
+	@mkdir -p $(COVERAGE)
+	$(if $(REF),python3 $(REF))
+	@printf '`verilator_config\ncoverage_off -file "tb/*"\ncoverage_off -file "include/*"\n' > $(COVERAGE)/bench.vlt
+	verilator --binary --timing --coverage -Wno-fatal -Wno-lint -Wno-TIMESCALEMOD --quiet \
+	  --x-assign unique --x-initial unique -Mdir $(COVERAGE)/obj -o sim \
+	  --top-module $(MOD)_tb -y rtl -y include -y tb $(COVERAGE)/bench.vlt $(TB)
+	$(COVERAGE)/obj/sim +verilator+rand+reset+2 +verilator+seed+$(START) +seed=$(SEED) \
+	  +verilator+coverage+file+$(COVERAGE)/coverage.dat
+	verilator_coverage --annotate $(COVERAGE)/annotated --annotate-min 1 \
+	  $(COVERAGE)/coverage.dat
 
 ifneq ($(OPEN_FORMAL),)
 formal:
@@ -79,8 +109,8 @@ wave:
 	@test -n "$(MOD)" || { echo "usage: make wave MOD=<module>"; exit 1; }
 	@mkdir -p build
 	$(if $(REF),python3 $(REF))
-	iverilog -g2012 -s $(MOD)_tb -o $(SIM) $(RTL) $(TB)
-	-vvp $(SIM) $(if $(MAX_ERRORS),+max_errors=$(MAX_ERRORS))
+	iverilog -g2012 -s $(MOD)_tb -o $(SIM) $(if $(SRAM),-DETH_MAC_SRAM) $(MACRO) $(RTL) $(CHECKERS) $(TB)
+	-vvp $(SIM) +seed=$(SEED) $(if $(MAX_ERRORS),+max_errors=$(MAX_ERRORS))
 	surfer $$(ls *.vcd 2>/dev/null | head -1) $$(test -f $(WAVE_STATE) && echo "-s $(WAVE_STATE)") &
 
 view:
@@ -106,7 +136,7 @@ mutate:
 	@mkdir -p $(MUTATE)
 	@ref=tb/$$(grep -o '[a-z_]*_tb' mutation/$(MOD).mcy | sed 's/_tb$$/_ref.py/'); \
 	  if [ -f $$ref ]; then python3 $$ref; fi
-	@for d in rtl tb formal mutation; do ln -sfn $(CURDIR)/$$d $(MUTATE)/$$d; done
+	@for d in rtl include tb formal mutation; do ln -sfn $(CURDIR)/$$d $(MUTATE)/$$d; done
 	@{ cat mutation/$(MOD).mcy mutation/common.mcy; \
 	  printf '\n[options]\nsize %s\n' $(SIZE:all=1000000); } > $(MUTATE)/config.mcy
 	cd $(MUTATE) && mcy init -f && mcy run $(if $(JOBS),-j $(JOBS))
@@ -138,4 +168,4 @@ clean:
 	rm -rf build *.vcd sim_build results.xml
 
 .DEFAULT_GOAL := run
-.PHONY: run wave view formal mutate trace clean
+.PHONY: run peer wave view formal mutate coverage trace clean

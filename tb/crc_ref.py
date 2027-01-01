@@ -1,10 +1,11 @@
+import os
 import random
 import re
 import zlib
 
 POLY = 0x04C11DB7
 MASK = 0xFFFFFFFF
-SEED = 1
+SEED = int(os.environ.get("SEED", 1))
 NUM_RANDOM = 24
 TB = "tb/crc_tb.sv"
 
@@ -50,11 +51,14 @@ def main():
 
     num_bytes = sum(map(len, frames))
     tb = open(TB).read()
-    for name, value in (("NumFrames", len(frames)), ("NumBytes", num_bytes)):
-        if not re.search(rf"localparam int {name} = {value};", tb):
-            raise SystemExit(f"set {name} = {value} in {TB}")
+    if not re.search(rf"localparam int NumFrames = {len(frames)};", tb):
+        raise SystemExit(f"set NumFrames = {len(frames)} in {TB}")
+    if int(re.search(r"localparam int MaxBytes = (\d+);", tb).group(1)) < num_bytes:
+        raise SystemExit(f"set MaxBytes to at least {num_bytes} in {TB}")
+    with open("tb/crc_counts.hex", "w") as count_file:
+        count_file.writelines(f"{n:08x}\n" for n in (SEED, num_bytes))
 
-    print(f"{len(frames)} frames, {num_bytes} bytes")
+    print(f"seed {SEED}, {len(frames)} frames, {num_bytes} bytes")
 
 
 if __name__ == "__main__":

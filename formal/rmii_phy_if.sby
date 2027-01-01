@@ -1,52 +1,39 @@
 [tasks]
-cover_small
-cover_small_10
-prove_small_100
-prove_small_10
+prove_100: prove
+prove_10: prove slow
+prove_small_100: prove small
+prove_small_10: prove small slow
+cover_small: cover small
+cover_small_10: cover small slow
 
 [options]
-cover_small: mode cover
-cover_small: depth 200
-cover_small_10: mode cover
-cover_small_10: depth 1100
-prove_small_100: mode prove
-prove_small_100: depth 24
-prove_small_10: mode prove
-prove_small_10: depth 24
-timeout 900
+prove: mode prove
+prove: depth 24
+cover: mode cover
+cover_small: depth 110
+cover_small_10: depth 1020
+# Assumptions bind before asserts
+assume_early on
 
 [engines]
+prove: smtbmc bitwuzla
 cover_small: smtbmc yices
 cover_small_10: smtbmc bitwuzla
-prove_small_100: smtbmc yices
-prove_small_100: smtbmc z3
-prove_small_10: smtbmc yices
-prove_small_10: smtbmc z3
 
 [script]
-prove_small_10: read -define LINE_SPEED_10
-cover_small_10: read -define LINE_SPEED_10
-cover_small: read -define RMII_PHY_IF_COVER
-cover_small_10: read -define RMII_PHY_IF_COVER
+slow: read -define LINE_SPEED_10
+cover: read -define RMII_PHY_IF_COVER
 read -sv crc.sv
-cover_small: read -sv synchronizer.sv
-cover_small_10: read -sv synchronizer.sv
-cover_small: read -sv tick_gen.sv
-cover_small_10: read -sv tick_gen.sv
-cover_small: read -sv rmii_tx.sv
-cover_small_10: read -sv rmii_tx.sv
-cover_small: read -sv rmii_rx.sv
-cover_small_10: read -sv rmii_rx.sv
-prove_small_100: read -formal synchronizer.sv
-prove_small_10: read -formal synchronizer.sv
-prove_small_100: read -formal tick_gen.sv
-prove_small_10: read -formal tick_gen.sv
-prove_small_100: read -formal rmii_tx.sv
-prove_small_10: read -formal rmii_tx.sv
-prove_small_100: read -formal rmii_rx.sv
-prove_small_10: read -formal rmii_rx.sv
+cover: read -sv synchronizer.sv
+cover: read -sv tick_gen.sv
+cover: read -sv rmii_tx.sv
+cover: read -sv rmii_rx.sv
+prove: read -formal synchronizer.sv
+prove: read -formal tick_gen.sv
+prove: read -formal rmii_tx.sv
+prove: read -formal rmii_rx.sv
 read -formal rmii_phy_if.sv
-chparam -set PREAMBLE_BYTES 2 -set PAD_TO_BYTES 3 -set GAP_BYTES 2 -set MIN_FRAME_BYTES 7 -set MAX_FRAME_BYTES 8 -set MAX_TAGGED_FRAME_BYTES 9 rmii_phy_if
+small: chparam -set PREAMBLE_BYTES 2 -set PAD_TO_BYTES 3 -set GAP_BYTES 2 -set MIN_FRAME_BYTES 7 -set MAX_FRAME_BYTES 8 -set MAX_TAGGED_FRAME_BYTES 9 rmii_phy_if
 prep -top rmii_phy_if
 
 [files]

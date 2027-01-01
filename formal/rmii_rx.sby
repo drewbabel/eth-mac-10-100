@@ -5,14 +5,16 @@ cover_small
 
 [options]
 prove: mode prove
+prove: depth 4
 prove_small: mode prove
+prove_small: depth 4
 cover_small: mode cover
 cover_small: depth 120
 
 [engines]
-prove: smtbmc z3
+prove: smtbmc bitwuzla
 prove: abc pdr
-prove_small: smtbmc z3
+prove_small: smtbmc bitwuzla
 prove_small: abc pdr
 cover_small: smtbmc yices
 

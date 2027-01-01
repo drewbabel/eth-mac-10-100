@@ -1,8 +1,9 @@
+import os
 import random
 import re
 import zlib
 
-SEED = 1
+SEED = int(os.environ.get("SEED", 1))
 NUM_RANDOM = 8
 TB = "tb/rmii_phy_if_tb.sv"
 PREAMBLE_BYTES = 7
@@ -17,6 +18,7 @@ PREAMBLE_BYTE = 0x55
 TAG = bytes([0x81, 0x00])
 FAST, SLOW = 1, 10
 WIRE, LOOP = 0, 1
+FIXED = ("Segments", "TxFrames")
 
 
 def tb_param(tb, name):
@@ -212,8 +214,7 @@ def generate(tb, prefix, stem, make_segments):
     write(f"tb/{stem}_expect.hex", [f"{bad << 1 | last:x}{b:02x}" for b, last, bad in outs])
     sizes = (("Segments", segments), ("TxFrames", tx_frames), ("TxBytes", tx_data),
              ("TxPins", tx_pins), ("RxFrames", rx_frames), ("RxPins", rx_pins), ("Out", outs))
-    return [(f"{prefix}Num{name}", len(items)) for name, items in sizes] + [
-        (f"{prefix}NumClks", clks)]
+    return [(prefix, name, len(items)) for name, items in sizes] + [(prefix, "Clks", clks)]
 
 
 def main():
@@ -221,11 +222,15 @@ def main():
     sizes = generate(tb, "", "rmii_phy_if_std", std_segments)
     sizes += generate(tb, "Small", "rmii_phy_if_small", small_segments)
 
-    wrong = [f"{name} = {value}" for name, value in sizes if tb_param(tb, name) != value]
-    if wrong:
-        raise SystemExit(f"set {', '.join(wrong)} in {TB}")
+    with open("tb/rmii_phy_if_counts.hex", "w") as count_file:
+        count_file.writelines(f"{n:08x}\n" for n in (SEED, *(value for *_, value in sizes)))
+    for prefix, name, value in sizes:
+        if name in FIXED and tb_param(tb, f"{prefix}Num{name}") != value:
+            raise SystemExit(f"set {prefix}Num{name} = {value} in {TB}")
+        if name not in (*FIXED, "Clks") and tb_param(tb, f"{prefix}Max{name}") < value:
+            raise SystemExit(f"set {prefix}Max{name} to at least {value} in {TB}")
 
-    print(", ".join(f"{name} {value}" for name, value in sizes))
+    print(f"seed {SEED}, " + ", ".join(f"{prefix}{name} {value}" for prefix, name, value in sizes))
 
 
 if __name__ == "__main__":

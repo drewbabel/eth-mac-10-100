@@ -136,6 +136,7 @@ module mm_to_stream (
       cover (wr_bad);
       cover (set_tx_ovf);
       cover (!frame_open && wr_en);
+      cover (write_tx_len && len_ok && wr_en && wr_last && !wr_bad);
     end
   end
 `endif

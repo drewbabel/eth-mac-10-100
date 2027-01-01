@@ -23,9 +23,24 @@ jobs:
           shopt -s nullglob
           for tb in tb/*_tb.sv; do
             mod=$(basename "$tb" _tb.sv)
+            [ "$mod" != eth_mac ] || continue
             echo "== $mod =="
-            make MOD="$mod"
+            make MOD="$mod" WAVES=0
           done
+
+  eth-mac:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sram: ['', 1]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/oss-cad-suite
+        with:
+          version: ${{ env.OSS_CAD_SUITE }}
+      - name: Run the eth_mac testbench
+        run: make MOD=eth_mac SRAM=${{ matrix.sram }} WAVES=0
 
   formal-list:
     runs-on: ubuntu-latest
@@ -82,7 +97,7 @@ jobs:
 
   ci-gate:
     if: always()
-    needs: [testbenches, formal-list, formal]
+    needs: [testbenches, eth-mac, formal-list, formal]
     runs-on: ubuntu-latest
     steps:
       - name: Verify all CI jobs succeeded

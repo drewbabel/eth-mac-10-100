@@ -2,6 +2,16 @@
 
 module frame_fifo_len_tb ();
 
+  int seed = read_seed();
+
+  function automatic int read_seed();
+    int state;
+    if (!$value$plusargs("seed=%d", state)) state = 1;
+    read_seed = state;
+    $display("seed %0d", read_seed);
+    void'($urandom(state));
+  endfunction
+
   localparam int TimeoutClks = 2_000_000;
   localparam int NumFrames = 2000;
 
@@ -61,6 +71,8 @@ module frame_fifo_len_bench #(
   localparam int StallClks = 120;
   localparam int SettleClks = 200;
   localparam int MinGapClks = 80;
+  localparam int NumFits = 40;
+  localparam int FitWords = Depth - 2 * LEN_ENTRIES;  // One length kept free
   localparam int RdHalfSlow = 7;
   localparam int RdHalfFast = 2;
 
@@ -97,6 +109,7 @@ module frame_fifo_len_bench #(
   logic stalled;
   logic done = 1'b0;
   logic rd_fast = 1'b0;
+  logic hold_reads = 1'b0;
 
   always #5 wr_clk = ~wr_clk;
   always begin
@@ -153,10 +166,29 @@ module frame_fifo_len_bench #(
     end
   endtask  // Automatic
 
-  task automatic send_frame();
-    int len = 1 + $urandom_range(MaxLen - 1);
+  task automatic send_random();
+    send_frame(1 + $urandom_range(MaxLen - 1), 2'($urandom) == 2'b00);
+  endtask  // Automatic
+
+  // Longest frame and one more
+  task automatic test_capacity();
+    int hits0;
+    for (int i = 0; i < NumFits; i++) begin
+      while (expect_data.size() != 0) @(posedge rd_clk);
+      repeat (SettleClks) @(posedge rd_clk);
+      hold_reads = 1'b1;
+      @(posedge wr_clk);
+      hits0 = full_hits;
+      send_frame(4 * (FitWords + i % 2), 1'b0);
+      check("longest frame fits", 32'(full_hits != hits0), 32'(i % 2));
+      check("frame waits", 32'(empty), 32'(i % 2));
+      hold_reads = 1'b0;
+      repeat (i % 5) send_random();
+    end
+  endtask  // Automatic
+
+  task automatic send_frame(input int len, input logic bad);
     int words = (len + 3) / 4;
-    logic bad = 2'($urandom) == 2'b00;
     int hits0 = full_hits;
     logic [Width-1:0] data[$];
     for (int i = 0; i < words; i++) begin
@@ -202,8 +234,9 @@ module frame_fifo_len_bench #(
 
     for (int f = 0; f < NUM_FRAMES; f++) begin
       if (f == NUM_FRAMES / 2) rd_fast = 1'b1;
-      send_frame();
+      send_random();
     end
+    test_capacity();
 
     while (expect_data.size() != 0) @(posedge rd_clk);
     repeat (SettleClks) @(posedge rd_clk);
@@ -219,7 +252,7 @@ module frame_fifo_len_bench #(
     if (wr_en && full) full_hits <= full_hits + 1;
   end
 
-  assign stalled = (rd_clks % StallEvery) < StallClks;
+  assign stalled = hold_reads || (rd_clks % StallEvery) < StallClks;
 
   always @(posedge rd_clk) begin
     rd_clks <= rd_clks + 1;

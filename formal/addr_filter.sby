@@ -6,6 +6,8 @@ cover
 prove: mode prove
 cover: mode cover
 cover: depth 24
+# Assumptions bind before asserts
+assume_early on
 
 [engines]
 prove: smtbmc z3

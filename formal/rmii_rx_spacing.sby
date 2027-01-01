@@ -1,0 +1,33 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 80
+
+[engines]
+prove: smtbmc bitwuzla
+cover: btor btormc
+
+[script]
+read -sv crc.sv
+read -sv synchronizer.sv
+read -sv rmii_rx.sv
+hierarchy -check -top rmii_rx
+proc
+flatten
+expose rmii_rx/w:crs_low rmii_rx/w:crs_dv_last rmii_rx/w:in_frame
+expose rmii_rx/w:pair_cnt rmii_rx/w:byte_cnt rmii_rx/w:new_byte
+read -formal rmii_rx_spacing_props.sv
+prep -top rmii_rx_spacing_props
+cover: chformal -assert -remove
+cover: opt_clean -purge
+
+[files]
+rtl/crc.sv
+rtl/synchronizer.sv
+rtl/rmii_rx.sv
+formal/rmii_rx_spacing_props.sv

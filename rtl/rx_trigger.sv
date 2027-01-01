@@ -115,6 +115,7 @@ module rx_trigger (
       if ($past(trigger)) assert (!trigger);
       if ($past(!rx_trigger_en)) assert (!trigger);
       if ($past(!rx_valid || f_new_frame)) assert (!trigger);  // Old frame gone
+      if ($past(!f_new_frame && f_sent_cnt == f_frame_pulses)) assert (!trigger);  // Never repeats
       // Next pulse on time
       if ($past(rx_trigger_en && !trigger && rx_valid && !f_new_frame &&
                 (f_pulse_cnt < f_frame_pulses))) begin
@@ -131,6 +132,9 @@ module rx_trigger (
       cover (rx_in_frame && (f_frame_pulses == 16) && (f_pulse_cnt == 16));
       // Pause then next pulse
       cover (trigger && (f_pulse_cnt != '0) && $past(!rx_trigger_en, 2));
+      // Enable written after pulses
+      cover (f_len_word && $past(rx_trigger_en && !rx_in_frame && f_pulse_cnt == 2 &&
+             f_frame_pulses == 2) && $past(!rx_trigger_en, 2) && $past(trigger, 3));
       // Skipped with pulses left
       cover (rx_in_frame && !rx_valid && $past(rx_trigger_en && rx_valid && pulses_left));
       // Next frame right behind
