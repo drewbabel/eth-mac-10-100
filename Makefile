@@ -1,6 +1,7 @@
 #   make MOD=<module>           		compile rtl/ + that tb, run (test FAIL exits nonzero)
 #   make MOD=<module> MAX_ERRORS=<n>	stop after n mismatches
 #   make MOD=<module> SEED=<n>   		run with random seed n (default 1)
+#   make MOD=<module> WAVES=0   		run without writing tb.vcd
 #   make MOD=eth_mac SRAM=1       		run with the compiled memory macro model
 #   make MOD=eth_mac HCLK_HALF=<n>	HCLK of 250/n MHz, n from 2 to 108
 #   make wave MOD=<module>        		same, then open the waveform in surfer (opens even on FAIL)
@@ -32,7 +33,7 @@ run:
 	@mkdir -p build
 	$(if $(REF),python3 $(REF))
 	iverilog -g2012 -s $(MOD)_tb -o $(SIM) $(if $(SRAM),-DETH_MAC_SRAM) $(MACRO) $(RTL) $(CHECKERS) $(TB)
-	vvp $(SIM) +seed=$(SEED) $(if $(MAX_ERRORS),+max_errors=$(MAX_ERRORS)) $(if $(HCLK_HALF),+hclk_half=$(HCLK_HALF))
+	vvp $(SIM) $(if $(filter 0,$(WAVES)),-none) +seed=$(SEED) $(if $(MAX_ERRORS),+max_errors=$(MAX_ERRORS)) $(if $(HCLK_HALF),+hclk_half=$(HCLK_HALF))
 
 peer:
 	python3 tb/peer/run.py --speed 100
