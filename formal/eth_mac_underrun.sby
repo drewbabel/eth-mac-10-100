@@ -1,0 +1,85 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 720
+multiclock on
+
+[engines]
+prove: smtbmc bitwuzla
+cover: btor btormc
+
+[script]
+read -define FRAME_FIFO_ANY_WORD
+cover: read -define ETH_MAC_UNDERRUN_COVER
+read -formal synchronizer.sv
+read -formal fifomem.sv
+read -formal frame_fifo.sv
+read -formal fifo_reset.sv
+read -sv crc.sv
+read -sv pulse_sync.sv
+read -sv eth_mac_regs.sv
+read -sv mm_to_stream.sv
+read -sv word_to_bytes.sv
+read -sv bytes_to_word.sv
+read -sv addr_filter.sv
+read -sv rx_trigger.sv
+read -sv tick_gen.sv
+read -sv rmii_tx.sv
+read -sv rmii_rx.sv
+read -sv rmii_phy_if.sv
+read -sv eth_mac.sv
+hierarchy -check -top eth_mac
+proc
+flatten
+# Only transmit checks stay
+chformal -cover -remove
+chformal -remove eth_mac/c:*u_rx_fifo*
+chformal -assume -remove eth_mac/c:*sync.*
+# Reset assumptions become checks
+chformal -assume -assume2assert eth_mac/c:*u_fifo_reset*
+chformal -assume -assume2assert eth_mac/c:*u_tx_fifo* eth_mac/w:u_tx_fifo.f_rd_ok %co* %d
+tee -o assumed.txt select -list eth_mac/r:FLAVOR=assume
+select -assert-count 1 eth_mac/r:FLAVOR=assume
+expose eth_mac/w:u_fifo_reset.host_up_ff eth_mac/w:u_fifo_reset.line_up_ff
+expose eth_mac/w:u_fifo_reset.host_rst_ff eth_mac/w:u_fifo_reset.line_rst_ff
+expose eth_mac/w:u_mm_to_stream.words_left_cnt eth_mac/w:u_mm_to_stream.wr_en_q
+expose eth_mac/w:u_mm_to_stream.wr_data_q eth_mac/w:u_mm_to_stream.wr_last_q
+expose eth_mac/w:u_tx_fifo.wr_rst_n eth_mac/w:u_tx_fifo.rd_rst_n eth_mac/w:u_tx_fifo.wr_en eth_mac/w:u_tx_fifo.wr_data
+expose eth_mac/w:u_tx_fifo.wr_last eth_mac/w:u_tx_fifo.wr_ptr eth_mac/w:u_tx_fifo.frame_start eth_mac/w:u_tx_fifo.ignore_frame
+expose eth_mac/w:u_tx_fifo.mem_wr_addr eth_mac/w:u_tx_fifo.f_mem_wr eth_mac/w:u_tx_fifo.rd_ptr eth_mac/w:u_tx_fifo.rd_en
+expose eth_mac/w:u_tx_fifo.empty eth_mac/w:u_tx_fifo.rd_data eth_mac/w:u_tx_fifo.rd_last eth_mac/w:u_tx_fifo.f_num
+expose eth_mac/w:u_tx_fifo.f_mem eth_mac/w:u_tx_fifo.f_any_up eth_mac/w:u_tx_fifo.f_live eth_mac/w:u_tx_fifo.f_wr_held
+expose eth_mac/w:u_tx_fifo.f_rd_held
+expose eth_mac/w:u_line.u_tx.state eth_mac/w:u_line.u_tx.pair_cnt eth_mac/w:u_line.u_tx.byte_cnt eth_mac/w:u_line.u_tx.last_pair
+expose eth_mac/w:u_line.u_tx.data_last eth_mac/w:u_line.u_tx.tx_valid eth_mac/w:u_line.u_tx.tx_last eth_mac/w:u_line.u_tx.tx_xfer
+expose eth_mac/w:u_line.u_tx.drop_byte eth_mac/w:u_line.u_tx.underrun
+expose eth_mac/w:tx_word_valid eth_mac/w:u_splitter.held eth_mac/w:u_splitter.remaining
+read -formal eth_mac_underrun_props.sv
+prep -top eth_mac_underrun
+cover: chformal -assert -remove
+cover: opt_clean -purge
+
+[files]
+rtl/synchronizer.sv
+rtl/fifomem.sv
+rtl/frame_fifo.sv
+rtl/fifo_reset.sv
+rtl/crc.sv
+rtl/pulse_sync.sv
+rtl/eth_mac_regs.sv
+rtl/mm_to_stream.sv
+rtl/word_to_bytes.sv
+rtl/bytes_to_word.sv
+rtl/addr_filter.sv
+rtl/rx_trigger.sv
+rtl/tick_gen.sv
+rtl/rmii_tx.sv
+rtl/rmii_rx.sv
+rtl/rmii_phy_if.sv
+rtl/eth_mac.sv
+formal/eth_mac_underrun_props.sv

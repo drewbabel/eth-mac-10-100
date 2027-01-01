@@ -1,0 +1,69 @@
+[tasks]
+prove
+prove_sram: prove sram
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 13
+multiclock on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+sram: read -define ETH_MAC_SRAM
+sram: read -sv sram_512x33_2p.sv
+read -sv synchronizer.sv
+read -sv pulse_sync.sv
+read -formal fifo_reset.sv
+read -sv eth_mac_regs.sv
+read -sv mm_to_stream.sv
+read -sv fifomem.sv
+read -sv frame_fifo.sv
+read -sv word_to_bytes.sv
+read -sv crc.sv
+read -sv tick_gen.sv
+read -sv rmii_tx.sv
+read -sv rmii_rx.sv
+read -sv rmii_phy_if.sv
+read -sv addr_filter.sv
+read -sv bytes_to_word.sv
+read -sv rx_trigger.sv
+read -sv eth_mac.sv
+hierarchy -check -top eth_mac
+proc -noopt
+flatten
+chformal -cover -remove
+opt_clean
+opt_dff -nodffe
+opt_clean
+write_json eth_mac_flat.json
+memory -nomap
+write_verilog -noattr eth_mac_flat.v
+exec -expect-return 0 -- python3 -E eth_mac_reset.py
+design -reset
+read -formal eth_mac_reset.sv
+prep -top eth_mac
+
+[files]
+rtl/synchronizer.sv
+rtl/pulse_sync.sv
+rtl/fifo_reset.sv
+rtl/eth_mac_regs.sv
+rtl/mm_to_stream.sv
+rtl/fifomem.sv
+rtl/frame_fifo.sv
+rtl/word_to_bytes.sv
+rtl/crc.sv
+rtl/tick_gen.sv
+rtl/rmii_tx.sv
+rtl/rmii_rx.sv
+rtl/rmii_phy_if.sv
+rtl/addr_filter.sv
+rtl/bytes_to_word.sv
+rtl/rx_trigger.sv
+rtl/eth_mac.sv
+formal/eth_mac_reset.py
+formal/sram_512x33_2p.sv
