@@ -2,6 +2,16 @@
 
 module tick_gen_tb ();
 
+  int seed = read_seed();
+
+  function automatic int read_seed();
+    int state;
+    if (!$value$plusargs("seed=%d", state)) state = 1;
+    read_seed = state;
+    $display("seed %0d", read_seed);
+    void'($urandom(state));
+  endfunction
+
   localparam int Divisor = 4;
   localparam int LineDivisor = 10;
   localparam int MinChecks = 4500;
@@ -96,17 +106,17 @@ module tick_gen_bench #(
     do_reset();
 
     // Free-run
-    repeat (100) @(posedge clk);
+    repeat ($urandom_range(109, 100)) @(posedge clk);
 
     // Resync mid-phase: clr at an arbitrary offset, tick must realign
     repeat (2) @(posedge clk);
     pulse_clr();
-    repeat (100) @(posedge clk);
+    repeat ($urandom_range(109, 100)) @(posedge clk);
 
     // Back-to-back clr on consecutive clocks
     pulse_clr();
     pulse_clr();
-    repeat (50) @(posedge clk);
+    repeat ($urandom_range(59, 50)) @(posedge clk);
 
     // Clear and reset everywhere
     for (int i = 1; i <= 2 * DIVISOR; i++) begin

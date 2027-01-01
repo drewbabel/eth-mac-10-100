@@ -1,7 +1,8 @@
+import os
 import random
 import re
 
-SEED = 1
+SEED = int(os.environ.get("SEED", 1))
 MAX_LEN = 2047
 NUM_RANDOM = 300
 TB = "tb/bytes_to_word_tb.sv"
@@ -50,12 +51,14 @@ def main():
                 expect_file.write(f"{head | fields[4]:05x}{int.from_bytes(chunk, 'little'):08x}\n")
                 num_words += 1
 
-    sizes = (("NumBytes", num_bytes), ("NumWords", num_words))
+    sizes = (("MaxBytes", num_bytes), ("MaxWords", num_words))
+    with open("tb/bytes_to_word_counts.hex", "w") as count_file:
+        count_file.writelines(f"{n:08x}\n" for n in (SEED, *(value for _, value in sizes)))
     for name, value in sizes:
-        if tb_param(tb, name) != value:
-            raise SystemExit(f"set {name} = {value} in {TB}")
+        if tb_param(tb, name) < value:
+            raise SystemExit(f"set {name} to at least {value} in {TB}")
 
-    print(", ".join(f"{name} {value}" for name, value in sizes))
+    print(f"seed {SEED}, " + ", ".join(f"{name} {value}" for name, value in sizes))
 
 
 if __name__ == "__main__":

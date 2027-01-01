@@ -2,6 +2,21 @@
 
 module rmii_phy_if_tb ();
 
+  int seed = read_seed();
+  logic [31:0] count_mem[17];
+
+  function automatic int read_seed();
+    int state;
+    $readmemh("tb/rmii_phy_if_counts.hex", count_mem);
+    read_seed = int'(count_mem[0]);
+    $display("seed %0d", read_seed);
+    if ($value$plusargs("seed=%d", state) && state != read_seed) begin
+      $fatal(1, "vectors made with seed %0d, not %0d", read_seed, state);
+    end
+    state = read_seed;
+    void'($urandom(state));
+  endfunction
+
   localparam int PreambleBytes = 7;
   localparam int PadToBytes = 60;
   localparam int GapBytes = 12;
@@ -10,12 +25,11 @@ module rmii_phy_if_tb ();
   localparam int MaxTaggedFrameBytes = 1522;
   localparam int NumSegments = 12;
   localparam int NumTxFrames = 76;
-  localparam int NumTxBytes = 25881;
-  localparam int NumTxPins = 107356;
-  localparam int NumRxFrames = 91;
-  localparam int NumRxPins = 144320;
-  localparam int NumOut = 32655;
-  localparam int NumClks = 758542;
+  localparam int MaxTxBytes = 40000;
+  localparam int MaxTxPins = 160000;
+  localparam int MaxRxFrames = 120;
+  localparam int MaxRxPins = 220000;
+  localparam int MaxOut = 50000;
 
   localparam int SmallPreambleBytes = 2;
   localparam int SmallPadToBytes = 3;
@@ -25,23 +39,23 @@ module rmii_phy_if_tb ();
   localparam int SmallMaxTaggedFrameBytes = 9;
   localparam int SmallNumSegments = 10;
   localparam int SmallNumTxFrames = 140;
-  localparam int SmallNumTxBytes = 441;
-  localparam int SmallNumTxPins = 5976;
-  localparam int SmallNumRxFrames = 158;
-  localparam int SmallNumRxPins = 6560;
-  localparam int SmallNumOut = 512;
-  localparam int SmallNumClks = 56373;
+  localparam int SmallMaxTxBytes = 600;
+  localparam int SmallMaxTxPins = 6500;
+  localparam int SmallMaxRxFrames = 200;
+  localparam int SmallMaxRxPins = 8000;
+  localparam int SmallMaxOut = 700;
 
   localparam int StallTicks = 20;
   localparam int SettleClks = 400;
 
-  // Two pin checks per clock
-  localparam int MinChecks = 2 * (NumClks + SmallNumClks) + NumOut + SmallNumOut;
-  localparam int TimeoutClks = NumClks + NumClks / 2;
+  localparam int TimeoutClks = 2_000_000;
 
   int checks;
   int errors;
   int max_errors;
+  int min_checks;
+  int all_errors;
+  int rule_frames;
 
   rmii_phy_if_bench #(
       .PREAMBLE_BYTES(PreambleBytes),
@@ -52,13 +66,14 @@ module rmii_phy_if_tb ();
       .MAX_TAGGED_FRAME_BYTES(MaxTaggedFrameBytes),
       .NUM_SEGMENTS(NumSegments),
       .NUM_TX_FRAMES(NumTxFrames),
-      .NUM_TX_BYTES(NumTxBytes),
-      .NUM_TX_PINS(NumTxPins),
-      .NUM_RX_FRAMES(NumRxFrames),
-      .NUM_RX_PINS(NumRxPins),
-      .NUM_OUT(NumOut),
+      .MAX_TX_BYTES(MaxTxBytes),
+      .MAX_TX_PINS(MaxTxPins),
+      .MAX_RX_FRAMES(MaxRxFrames),
+      .MAX_RX_PINS(MaxRxPins),
+      .MAX_OUT(MaxOut),
       .STALL_TICKS(StallTicks),
       .SETTLE_CLKS(SettleClks),
+      .FIRST_COUNT(1),
       .FILES("tb/rmii_phy_if_std")
   ) std_bench ();
 
@@ -71,21 +86,32 @@ module rmii_phy_if_tb ();
       .MAX_TAGGED_FRAME_BYTES(SmallMaxTaggedFrameBytes),
       .NUM_SEGMENTS(SmallNumSegments),
       .NUM_TX_FRAMES(SmallNumTxFrames),
-      .NUM_TX_BYTES(SmallNumTxBytes),
-      .NUM_TX_PINS(SmallNumTxPins),
-      .NUM_RX_FRAMES(SmallNumRxFrames),
-      .NUM_RX_PINS(SmallNumRxPins),
-      .NUM_OUT(SmallNumOut),
+      .MAX_TX_BYTES(SmallMaxTxBytes),
+      .MAX_TX_PINS(SmallMaxTxPins),
+      .MAX_RX_FRAMES(SmallMaxRxFrames),
+      .MAX_RX_PINS(SmallMaxRxPins),
+      .MAX_OUT(SmallMaxOut),
       .STALL_TICKS(StallTicks),
       .SETTLE_CLKS(SettleClks),
+      .FIRST_COUNT(9),
       .FILES("tb/rmii_phy_if_small")
   ) small_bench ();
 
+  assign all_errors = std_bench.errors + small_bench.errors + std_bench.rule_errors +
+      small_bench.rule_errors;
+  assign rule_frames = std_bench.u_rules.tx_frames + small_bench.u_rules.tx_frames;
+
   task automatic do_verdict();
     checks = std_bench.checks + small_bench.checks;
-    errors = std_bench.errors + small_bench.errors;
-    if (checks < MinChecks) begin
-      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, MinChecks);
+    errors = all_errors;
+    // Two pin checks per clock
+    min_checks = 2 * (std_bench.num_clks + small_bench.num_clks);
+    min_checks += std_bench.num_out + small_bench.num_out;
+    if (checks < min_checks) begin
+      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, min_checks);
+    end else if (rule_frames < NumTxFrames + SmallNumTxFrames) begin
+      $fatal(1, "TB UNDER-RAN: %0d frames by the rules, expected at least %0d", rule_frames,
+             NumTxFrames + SmallNumTxFrames);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -103,14 +129,14 @@ module rmii_phy_if_tb ();
 
   initial begin
     repeat (TimeoutClks) @(posedge std_bench.clk);
-    $fatal(1, "TB TIMEOUT: %0d of %0d and %0d of %0d outputs", std_bench.mon_out, NumOut,
-           small_bench.mon_out, SmallNumOut);
+    $fatal(1, "TB TIMEOUT: %0d of %0d and %0d of %0d outputs", std_bench.mon_out, std_bench.num_out,
+           small_bench.mon_out, small_bench.num_out);
   end
 
   initial begin
     if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
-      wait (std_bench.errors + small_bench.errors >= max_errors);
-      $fatal(1, "TB STOPPED: %0d mismatches", std_bench.errors + small_bench.errors);
+      wait (all_errors >= max_errors);
+      $fatal(1, "TB STOPPED: %0d mismatches", all_errors);
     end
   end
 
@@ -125,22 +151,33 @@ module rmii_phy_if_bench #(
     parameter int MAX_TAGGED_FRAME_BYTES = 1522,
     parameter int NUM_SEGMENTS = 1,
     parameter int NUM_TX_FRAMES = 1,
-    parameter int NUM_TX_BYTES = 1,
-    parameter int NUM_TX_PINS = 1,
-    parameter int NUM_RX_FRAMES = 1,
-    parameter int NUM_RX_PINS = 1,
-    parameter int NUM_OUT = 1,
+    parameter int MAX_TX_BYTES = 1,
+    parameter int MAX_TX_PINS = 1,
+    parameter int MAX_RX_FRAMES = 1,
+    parameter int MAX_RX_PINS = 1,
+    parameter int MAX_OUT = 1,
     parameter int STALL_TICKS = 20,
     parameter int SETTLE_CLKS = 400,
+    parameter int FIRST_COUNT = 1,
     parameter string FILES = "tb/rmii_phy_if_std"
 ) ();
 
   int checks = 0;
   int errors = 0;
 
+  logic [31:0] count_mem[17];
+  int num_tx_bytes;
+  int num_tx_pins;
+  int num_rx_frames;
+  int num_rx_pins;
+  int num_out;
+  int num_clks;
+
   localparam int JunkClks = 300;
   localparam int PreamblePairs = 40;
   localparam int GapPairs = 4 * GAP_BYTES;
+  localparam int CrcBytes = 4;
+  localparam int NumRxRules = 9;
 
   logic clk = 0;
   logic rst_n;
@@ -161,11 +198,11 @@ module rmii_phy_if_bench #(
 
   logic [79:0] segment_mem[NUM_SEGMENTS];
   logic [63:0] tx_frame_mem[NUM_TX_FRAMES];
-  logic [7:0] tx_data_mem[NUM_TX_BYTES];
-  logic [1:0] tx_pin_mem[NUM_TX_PINS];
-  logic [31:0] rx_frame_mem[NUM_RX_FRAMES];
-  logic [1:0] rx_pin_mem[NUM_RX_PINS];
-  logic [9:0] expect_mem[NUM_OUT];
+  logic [7:0] tx_data_mem[MAX_TX_BYTES];
+  logic [1:0] tx_pin_mem[MAX_TX_PINS];
+  logic [31:0] rx_frame_mem[MAX_RX_FRAMES];
+  logic [1:0] rx_pin_mem[MAX_RX_PINS];
+  logic [9:0] expect_mem[MAX_OUT];
 
   int div = 1;
   int tx_frame = 0;
@@ -183,8 +220,15 @@ module rmii_phy_if_bench #(
   logic [14:0] outs;
   logic [14:0] outs_mid;
   logic done = 1'b0;
+  logic [NumRxRules-1:0] rx_off;
+  int rule_errors;
 
   always #5 clk = ~clk;
+
+  // Pins unused in loopback
+  assign rx_off = {NumRxRules{loopback || !live}};
+  assign rule_errors = u_rules.tx_errors + u_rules.rx_errors + u_tx_rules.errors +
+      u_rx_rules.errors;
 
   rmii_phy_if #(
       .PREAMBLE_BYTES(PREAMBLE_BYTES),
@@ -210,6 +254,57 @@ module rmii_phy_if_bench #(
       .phy_txd(phy_txd),
       .phy_crs_dv(phy_crs_dv),
       .phy_rxd(phy_rxd)
+  );
+
+  rmii_checker #(
+      .PREAMBLE_BYTES(PREAMBLE_BYTES),
+      .MIN_FRAME_BYTES(PAD_TO_BYTES + CrcBytes),
+      .MAX_FRAME_BYTES(MAX_FRAME_BYTES),
+      .MAX_TAGGED_FRAME_BYTES(MAX_TAGGED_FRAME_BYTES),
+      .GAP_BITS(8 * GAP_BYTES),
+      .RX_GAP_BITS(8 * GAP_BYTES)
+  ) u_rules (
+      .clk(clk),
+      .clk_en(1'b1),
+      .rst_n(rst_n),
+      .tx_pair_clks(8'(div)),
+      .tx_en(phy_tx_en),
+      .txd(phy_txd),
+      .tx_long(!live || int'(tx_frame_mem[pin_frame][47:32]) + CrcBytes > MAX_FRAME_BYTES),
+      .tx_cut(tx_frame_mem[pin_frame][31:16] != '0),
+      .rx_pair_clks(8'(div)),
+      .crs_dv(phy_crs_dv),
+      .rxd(phy_rxd),
+      .rx_off(rx_off)
+  );
+
+  stream_checker #(
+      .WIDTH(8),
+      .NO_PAUSE(1'b1)
+  ) u_tx_rules (
+      .clk(clk),
+      .rst_n(rst_n && live),
+      .valid(tx_valid),
+      .ready(tx_ready),
+      .data(tx_data),
+      .last(tx_last),
+      .bad(1'b0),
+      .flags_zero(1'b0),
+      .pause_off(tx_frame_mem[pin_frame][31:16] != '0)
+  );
+
+  stream_checker #(
+      .WIDTH(8)
+  ) u_rx_rules (
+      .clk(clk),
+      .rst_n(rst_n),
+      .valid(rx_valid),
+      .ready(1'b1),
+      .data(rx_data),
+      .last(rx_last),
+      .bad(rx_bad),
+      .flags_zero(1'b1),
+      .pause_off(1'b0)
   );
 
   assign outs = {tx_ready, rx_valid, rx_last, rx_bad, rx_data, phy_tx_en, phy_txd};
@@ -302,13 +397,20 @@ module rmii_phy_if_bench #(
   endtask  // Automatic
 
   initial begin
+    $readmemh("tb/rmii_phy_if_counts.hex", count_mem);
+    num_tx_bytes = int'(count_mem[FIRST_COUNT+2]);
+    num_tx_pins = int'(count_mem[FIRST_COUNT+3]);
+    num_rx_frames = int'(count_mem[FIRST_COUNT+4]);
+    num_rx_pins = int'(count_mem[FIRST_COUNT+5]);
+    num_out = int'(count_mem[FIRST_COUNT+6]);
+    num_clks = int'(count_mem[FIRST_COUNT+7]);
     $readmemh({FILES, "_segments.hex"}, segment_mem);
     $readmemh({FILES, "_tx_frames.hex"}, tx_frame_mem);
-    $readmemh({FILES, "_tx_data.hex"}, tx_data_mem);
-    $readmemh({FILES, "_tx_pins.hex"}, tx_pin_mem);
-    $readmemh({FILES, "_rx_frames.hex"}, rx_frame_mem);
-    $readmemh({FILES, "_rx_pins.hex"}, rx_pin_mem);
-    $readmemh({FILES, "_expect.hex"}, expect_mem);
+    $readmemh({FILES, "_tx_data.hex"}, tx_data_mem, 0, num_tx_bytes - 1);
+    $readmemh({FILES, "_tx_pins.hex"}, tx_pin_mem, 0, num_tx_pins - 1);
+    $readmemh({FILES, "_rx_frames.hex"}, rx_frame_mem, 0, num_rx_frames - 1);
+    $readmemh({FILES, "_rx_pins.hex"}, rx_pin_mem, 0, num_rx_pins - 1);
+    $readmemh({FILES, "_expect.hex"}, expect_mem, 0, num_out - 1);
     do_reset();
     drive_junk();
     do_reset();

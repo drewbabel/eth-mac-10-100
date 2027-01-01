@@ -2,9 +2,19 @@
 
 module pulse_sync_tb ();
 
-  localparam int MinChecks = 170_000;
+  int seed = read_seed();
+
+  function automatic int read_seed();
+    int state;
+    if (!$value$plusargs("seed=%d", state)) state = 1;
+    read_seed = state;
+    $display("seed %0d", read_seed);
+    void'($urandom(state));
+  endfunction
 
   int checks;
+  int min_checks;
+  int counts_off;
   int errors;
   int max_errors;
 
@@ -21,6 +31,13 @@ module pulse_sync_tb ();
   assign errors = mhz_12_bench.errors + mhz_25_bench.errors + mhz_40_bench.errors +
       mhz_50_bench.errors + mhz_80_bench.errors + mhz_100_bench.errors;
 
+  // Every settle and edge
+  assign min_checks = mhz_12_bench.min_checks + mhz_25_bench.min_checks + mhz_40_bench.min_checks +
+      mhz_50_bench.min_checks + mhz_80_bench.min_checks + mhz_100_bench.min_checks;
+  assign counts_off = 32'(mhz_12_bench.count_off) + 32'(mhz_25_bench.count_off) +
+      32'(mhz_40_bench.count_off) + 32'(mhz_50_bench.count_off) + 32'(mhz_80_bench.count_off) +
+      32'(mhz_100_bench.count_off);
+
   initial begin
     if ($value$plusargs("max_errors=%d", max_errors) && max_errors > 0) begin
       wait (errors >= max_errors);
@@ -29,8 +46,10 @@ module pulse_sync_tb ();
   end
 
   task automatic do_verdict();
-    if (checks < MinChecks) begin
-      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, MinChecks);
+    if (checks < min_checks) begin
+      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, min_checks);
+    end else if (counts_off != 0) begin
+      $fatal(1, "TB UNDER-RAN: %0d clock rates sent too few pulses", counts_off);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -57,6 +76,12 @@ module pulse_sync_bench #(
   localparam int SrcPeriod = 2 * SrcHalf;
   localparam int MinGap = (2 * DST_HALF) / SrcPeriod + 1;
   localparam int SettleClks = 6;
+  localparam int NumClosest = 9;
+  localparam int NumRandom = 20;
+  localparam int StepSettles = 8;
+  localparam int StepPulses = 6 + NumClosest + NumRandom;
+  localparam int NumSettles = 1 + SrcPeriod * StepSettles;
+  localparam int NumPulses = SrcPeriod * StepPulses;
 
   int checks = 0;
   int errors = 0;
@@ -75,8 +100,16 @@ module pulse_sync_bench #(
   int seen_cnt = 0;
   int event_cnt = 0;
   int sampled_cnt = 0;
+  int num_edges = 0;
+  int num_settles = 0;
+  int num_pulses = 0;
+  int min_checks;
+  logic count_off;
   logic found;
   logic exp_pulse;
+
+  assign min_checks = num_edges + NumSettles;
+  assign count_off  = num_settles != NumSettles || num_pulses != NumPulses;
 
   always #(SrcHalf) src_clk = ~src_clk;
 
@@ -131,6 +164,7 @@ module pulse_sync_bench #(
   task automatic send_pulse(input int gap);
     src_pulse = 1'b1;
     sent_cnt++;
+    num_pulses++;
     @(posedge src_clk);
     #1;
     if (gap > 1) begin
@@ -144,6 +178,7 @@ module pulse_sync_bench #(
     src_pulse = 1'b0;
     repeat (SettleClks) @(posedge dst_clk);
     #1 check("pulse count", seen_cnt, sent_cnt);
+    num_settles++;
     @(posedge src_clk);
     #1;
   endtask  // Automatic
@@ -158,12 +193,12 @@ module pulse_sync_bench #(
 
   // Closest legal spacing
   task automatic test_closest();
-    repeat (9) send_pulse(MinGap);
+    repeat (NumClosest) send_pulse(MinGap);
     settle();
   endtask  // Automatic
 
   task automatic test_random();
-    repeat (20) send_pulse(MinGap + $urandom_range(6));
+    repeat (NumRandom) send_pulse(MinGap + $urandom_range(6));
     settle();
   endtask  // Automatic
 
@@ -235,6 +270,10 @@ module pulse_sync_bench #(
       exp_pulse <= found;
       if (dst_pulse) seen_cnt <= seen_cnt + 1;
     end
+  end
+
+  always @(dst_clk) begin
+    if (was_reset && !done) num_edges++;
   end
 
   // Comparison to DUT

@@ -2,6 +2,21 @@
 
 module crc_tb ();
 
+  int seed = read_seed();
+  logic [31:0] count_mem[2];
+
+  function automatic int read_seed();
+    int state;
+    $readmemh("tb/crc_counts.hex", count_mem);
+    read_seed = int'(count_mem[0]);
+    $display("seed %0d", read_seed);
+    if ($value$plusargs("seed=%d", state) && state != read_seed) begin
+      $fatal(1, "vectors made with seed %0d, not %0d", read_seed, state);
+    end
+    state = read_seed;
+    void'($urandom(state));
+  endfunction
+
   int checks = 0;
   int errors = 0;
   int max_errors = 0;
@@ -9,7 +24,7 @@ module crc_tb ();
   localparam int Width = 32;
   localparam int DinW = 2;
   localparam int NumFrames = 33;
-  localparam int NumBytes = 21338;
+  localparam int MaxBytes = 40000;
   localparam logic [Width-1:0] Residue = 32'hC704_DD7B;
 
   logic clk = 0;
@@ -19,7 +34,7 @@ module crc_tb ();
   logic [DinW-1:0] din;
   logic [Width-1:0] crc_out;
 
-  logic [7:0] data_mem[NumBytes];
+  logic [7:0] data_mem[MaxBytes];
   logic [47:0] expect_mem[NumFrames];
   int offset[NumFrames];
 
@@ -110,7 +125,7 @@ module crc_tb ();
   initial begin
     $dumpfile("tb.vcd");
     $dumpvars(0, crc_tb);
-    $readmemh("tb/crc_data.hex", data_mem);
+    $readmemh("tb/crc_data.hex", data_mem, 0, int'(count_mem[1]) - 1);
     $readmemh("tb/crc_expect.hex", expect_mem);
     offset[0] = 0;
     for (int f = 1; f < NumFrames; f++) offset[f] = offset[f-1] + int'(expect_mem[f-1][47:32]);

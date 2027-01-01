@@ -1,8 +1,9 @@
+import os
 import random
 import re
 import zlib
 
-SEED = 1
+SEED = int(os.environ.get("SEED", 1))
 NUM_SHORT = 120
 MAX_SHORT = 80
 IRREGULAR = 0  # Tick mode
@@ -80,22 +81,23 @@ def main():
         for frame in frames:
             data_file.writelines(f"{b:02x}\n" for b in frame["data"])
 
-    sizes = (
-        ("NumFrames", len(frames)),
-        ("NumBytes", sum(len(frame["data"]) for frame in frames)),
-    )
+    if tb_param(tb, "NumFrames") != len(frames):
+        raise SystemExit(f"set NumFrames = {len(frames)} in {TB}")
+    sizes = (("MaxBytes", sum(len(frame["data"]) for frame in frames)),)
     for prefix, suffix in (("", ""), ("Alt", "_alt"), ("Small", "_small")):
         preamble = tb_param(tb, f"{prefix}PreambleBytes")
         pad_to = tb_param(tb, f"{prefix}PadToBytes")
         gap = tb_param(tb, f"{prefix}GapBytes")
         num_pairs, sent_pairs = write_config(frames, preamble, pad_to, gap, suffix)
-        sizes += ((f"{prefix}NumPairs", num_pairs), (f"{prefix}NumSentPairs", sent_pairs))
+        sizes += ((f"{prefix}MaxPairs", num_pairs), (f"{prefix}MaxPairs", sent_pairs))
 
+    with open("tb/rmii_tx_counts.hex", "w") as count_file:
+        count_file.writelines(f"{n:08x}\n" for n in (SEED, *(value for _, value in sizes)))
     for name, value in sizes:
-        if tb_param(tb, name) != value:
-            raise SystemExit(f"set {name} = {value} in {TB}")
+        if tb_param(tb, name) < value:
+            raise SystemExit(f"set {name} to at least {value} in {TB}")
 
-    print(", ".join(f"{name} {value}" for name, value in sizes))
+    print(f"seed {SEED}, " + ", ".join(f"{name} {value}" for name, value in sizes))
 
 
 if __name__ == "__main__":

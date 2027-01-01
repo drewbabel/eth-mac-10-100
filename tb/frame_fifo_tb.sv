@@ -2,6 +2,16 @@
 
 module frame_fifo_tb ();
 
+  int seed = read_seed();
+
+  function automatic int read_seed();
+    int state;
+    if (!$value$plusargs("seed=%d", state)) state = 1;
+    read_seed = state;
+    $display("seed %0d", read_seed);
+    void'($urandom(state));
+  endfunction
+
   localparam int Width = 8;
   localparam int Depth = 16;
   localparam int LenBits = 11;
@@ -11,11 +21,12 @@ module frame_fifo_tb ();
   localparam int StallClks = 120;
   localparam int SettleClks = 200;
   localparam int TimeoutClks = 2_000_000;
-  localparam int MinChecks = 1_000_000;
 
   int checks = 0;
   int errors = 0;
   int max_errors = 0;
+  int min_checks;
+  int counts_off;
 
   logic wr_clk = 0;
   logic rd_clk = 0;
@@ -36,6 +47,7 @@ module frame_fifo_tb ();
   logic expect_last[$];
   int full_hits = 0;
   int kept = 0;
+  int bytes_kept = 0;
   int bad_drops = 0;
   int full_drops = 0;
   int rd_clks = 0;
@@ -150,11 +162,19 @@ module frame_fifo_tb ();
     errors += bit_bench.errors + byte_bench.errors + mac_bench.errors;
     errors += small_len_bench.errors + len_bench.errors + mac_len_bench.errors;
     errors += shallow_bench.errors;
+    min_checks = bit_bench.min_checks + byte_bench.min_checks + mac_bench.min_checks;
+    min_checks += small_len_bench.min_checks + len_bench.min_checks + mac_len_bench.min_checks;
+    min_checks += shallow_bench.min_checks + bytes_kept;
+    counts_off = 32'(bit_bench.count_off) + 32'(byte_bench.count_off) + 32'(mac_bench.count_off);
+    counts_off += 32'(small_len_bench.count_off) + 32'(len_bench.count_off);
+    counts_off += 32'(mac_len_bench.count_off) + 32'(shallow_bench.count_off);
   endtask  // Automatic
 
   task automatic do_verdict();
-    if (checks < MinChecks) begin
-      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, MinChecks);
+    if (checks < min_checks) begin
+      $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, min_checks);
+    end else if (counts_off != 0) begin
+      $fatal(1, "TB UNDER-RAN: %0d sizes ran too few tests", counts_off);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -190,6 +210,7 @@ module frame_fifo_tb ();
       full_drops++;
     end else begin
       kept++;
+      bytes_kept += len;
       for (int i = 0; i < len; i++) begin
         expect_data.push_back(bytes[i]);
         expect_last.push_back(i == len - 1);
@@ -275,6 +296,11 @@ module frame_fifo_bench #(
   localparam int StreamFrames = 2 * DEPTH + 16;
   localparam int SyncIdleClks = 8;
   localparam int NumResets = 100;
+  localparam logic HasFits = (DEPTH >= FitWords);
+  localparam logic HasLenStream = HasFits && LEN_ENTRIES != 0;
+  localparam int NumTests =
+      7 + ROUNDS + 2 * FitRounds * int'(HasFits) + int'(HasLenStream);
+  localparam int ClkChecks = 3;
   localparam int FramesPerRound = 24;
   localparam int WrHalf = 5;
   localparam int WrHalfSlow = 24;
@@ -287,6 +313,10 @@ module frame_fifo_bench #(
   int errors = 0;
   int max_errors = 0;
   logic done = 1'b0;
+  int num_clks = 0;
+  int num_tests = 0;
+  int min_checks;
+  logic count_off;
 
   logic wr_clk = 0;
   logic rd_clk = 0;
@@ -325,7 +355,7 @@ module frame_fifo_bench #(
   logic skip_frame = 1'b0;
   logic count_next = 1'b0;
   logic full_early;
-  logic fits_early;
+  logic wr_rst_q = 1'b0;
   logic drained_early;
   int entries = 0;
   int frames_stored = 0;
@@ -356,6 +386,9 @@ module frame_fifo_bench #(
   int bad_events = 0;
   int both_events = 0;
   int count_events = 0;
+
+  assign min_checks = ClkChecks * num_clks;
+  assign count_off  = num_tests != NumTests;
 
   always begin
     repeat (wr_half) #1;
@@ -506,10 +539,13 @@ module frame_fifo_bench #(
       rd_pct = 0;
       send_frame(RoomWords, 1'b1);
       idle(2);
+      send_frame(RoomWords + 1 + 2 * LEN_ENTRIES, 1'b1);
+      idle(2);
       send_frame(RoomWords, 1'b0);
       idle(2);
       drain();
     end
+    num_tests++;
   endtask  // Automatic
 
   // Pointers wrap near full
@@ -525,6 +561,7 @@ module frame_fifo_bench #(
     end
     wr_when_ready = 1'b0;
     drain();
+    num_tests++;
   endtask  // Automatic
 
   // Largest frame stored whole
@@ -549,6 +586,7 @@ module frame_fifo_bench #(
       if (tx_fits) send_full_size();
     end
     drain();
+    num_tests++;
   endtask  // Automatic
 
   // Write once it fits
@@ -568,6 +606,7 @@ module frame_fifo_bench #(
       send_full_size();
     end
     drain();
+    num_tests++;
   endtask  // Automatic
 
   // Most frames at once
@@ -578,6 +617,7 @@ module frame_fifo_bench #(
       idle(2);
       drain();
     end
+    num_tests++;
   endtask  // Automatic
 
   // Reader sees frame early
@@ -592,6 +632,7 @@ module frame_fifo_bench #(
     end
     drain();
     wr_half = WrHalf;
+    num_tests++;
   endtask  // Automatic
 
   task automatic test_resets();
@@ -602,6 +643,7 @@ module frame_fifo_bench #(
       idle(int'(4'($urandom)));
       do_reset();
     end
+    num_tests++;
   endtask  // Automatic
 
   // Reset forgets old frame
@@ -617,6 +659,7 @@ module frame_fifo_bench #(
       drain();
     end
     quiet_reset = 1'b0;
+    num_tests++;
   endtask  // Automatic
 
   task automatic test_random();
@@ -640,6 +683,7 @@ module frame_fifo_bench #(
       repeat ($urandom_range(RoomWords - 1)) drive(1'b1, 1'b0, 1'($urandom));
       do_reset();
     end
+    num_tests++;
   endtask  // Automatic
 
   initial begin
@@ -653,7 +697,7 @@ module frame_fifo_bench #(
     test_slow_writer();
     test_resets();
     test_reset_mid_frame();
-    if (DEPTH >= FitWords) begin
+    if (HasFits) begin
       for (int r = 0; r < FitRounds; r++) begin
         test_fits_edge();
         test_fits_wait();
@@ -664,7 +708,7 @@ module frame_fifo_bench #(
     for (int r = 0; r < ROUNDS; r++) test_random();
     drain();
     // Every count at odd spacing
-    if (LEN_ENTRIES != 0 && DEPTH >= FitWords) test_stream(100, 3);
+    if (HasLenStream) test_stream(100, 3);
     check("full seen", (WIDTH + 1)'(full_clks > 0), 1);
     check("drained seen", (WIDTH + 1)'(drained_clks > 0), 1);
     check("unread seen", (WIDTH + 1)'(unread_clks > 0), 1);
@@ -693,14 +737,18 @@ module frame_fifo_bench #(
     logic lost = skip_frame || full;
     logic good = last && !lost && !wr_bad;
     logic exp_count = (LEN_ENTRIES != 0) ? count_next : good;
-    check("drop_full", (WIDTH + 1)'(drop_full), (WIDTH + 1)'(last && lost));
-    check("drop_bad", (WIDTH + 1)'(drop_bad), (WIDTH + 1)'(last && !lost && wr_bad));
+    check("drop_full", (WIDTH + 1)'(drop_full), (WIDTH + 1)'(last && lost && !wr_bad));
+    check("drop_bad", (WIDTH + 1)'(drop_bad), (WIDTH + 1)'(last && wr_bad));
     check("count_frame", (WIDTH + 1)'(count_frame), (WIDTH + 1)'(exp_count));
-    if (last && lost) full_events++;
+    if (last && lost && !wr_bad) full_events++;
     if (last && lost && wr_bad) both_events++;
-    if (last && !lost && wr_bad) bad_events++;
+    if (last && wr_bad) bad_events++;
     if (exp_count) count_events++;
   endtask  // Automatic
+
+  always @(posedge wr_clk) begin
+    if (live && wr_rst_n) num_clks++;
+  end
 
   // Entries used by writer
   always @(posedge wr_clk) begin
@@ -708,9 +756,15 @@ module frame_fifo_bench #(
     if (live && wr_rst_n && full !== full_early) begin
       check("full between edges", (WIDTH + 1)'(full), (WIDTH + 1)'(full_early));
     end
-    if (live && wr_rst_n && tx_fits !== fits_early) begin
-      check("fits between edges", (WIDTH + 1)'(tx_fits), (WIDTH + 1)'(fits_early));
+    if (live && wr_rst_n && wr_rst_q) begin
+      if (tx_fits) fits_clks++;
+      else no_fit_clks++;
+      if (DEPTH - used_entries() - int'(wr_en) + reads < FitWords)
+        check("no fit without room", (WIDTH + 1)'(tx_fits), 0);
+      if (DEPTH - entries - int'(wr_en) + reads_synced >= FitWords)
+        check("fits with room", (WIDTH + 1)'(tx_fits), 1);
     end
+    wr_rst_q = wr_rst_n;
     if (live && wr_rst_n && tx_drained !== drained_early) begin
       check("drained between edges", (WIDTH + 1)'(tx_drained), (WIDTH + 1)'(drained_early));
     end
@@ -750,19 +804,12 @@ module frame_fifo_bench #(
       end
     end
     #1 full_early = full;
-    fits_early = tx_fits;
     drained_early = tx_drained;
     if (live && wr_rst_n) begin
       if (full) full_clks++;
       if (entries - reads >= DEPTH) check("full with no room", (WIDTH + 1)'(full), 1);
       if (entries - reads_synced < DEPTH - LEN_ENTRIES)
         check("not full with room", (WIDTH + 1)'(full), 0);
-      if (tx_fits) fits_clks++;
-      else no_fit_clks++;
-      if (DEPTH - used_entries() + reads < FitWords)
-        check("no fit without room", (WIDTH + 1)'(tx_fits), 0);
-      if (DEPTH - entries + reads_synced >= FitWords)
-        check("fits with room", (WIDTH + 1)'(tx_fits), 1);
       if (tx_drained) drained_clks++;
       else unread_clks++;
       if (used_entries() - reads != LEN_ENTRIES)

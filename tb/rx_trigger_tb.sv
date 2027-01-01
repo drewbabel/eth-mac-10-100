@@ -2,6 +2,16 @@
 
 module rx_trigger_tb ();
 
+  int seed = read_seed();
+
+  function automatic int read_seed();
+    int state;
+    if (!$value$plusargs("seed=%d", state)) state = 1;
+    read_seed = state;
+    $display("seed %0d", read_seed);
+    void'($urandom(state));
+  endfunction
+
   localparam int MinChecks = 1_000_000;
   localparam int TimeoutClks = 20_000_000;
   localparam int BytesPerWord = 4;
@@ -16,6 +26,8 @@ module rx_trigger_tb ();
   localparam int SmallFrameClks = 45;  // Covers every pulse
   localparam int MaxReadOneIn = 4;
   localparam int RandomRuns = 100;
+  localparam int EndSpan = 5;  // Around the last pulse
+  localparam int MinDoneRounds = EndSpan * EndSpan * (2 * EndSpan + 2);
 
   typedef enum logic [1:0] {
     READ_NONE,
@@ -26,6 +38,7 @@ module rx_trigger_tb ();
   int checks = 0;
   int errors = 0;
   int max_errors = 0;
+  int done_rounds = 0;
 
   logic hclk = 0;
   logic host_rst_n = 0;
@@ -85,6 +98,9 @@ module rx_trigger_tb ();
     repeat (3) @(posedge hclk);
     if (checks < MinChecks) begin
       $fatal(1, "TB UNDER-RAN: %0d checks, expected at least %0d", checks, MinChecks);
+    end else if (done_rounds < MinDoneRounds) begin
+      $fatal(1, "TB UNDER-RAN: %0d enable rounds, expected at least %0d", done_rounds,
+             MinDoneRounds);
     end else if (errors == 0) begin
       $display("PASS: %0d checks, %0d mismatches", checks, errors);
     end else begin
@@ -197,6 +213,43 @@ module rx_trigger_tb ();
     rx_trigger_en = 1'b0;
     step(off_clks);
     rx_trigger_en = 1'b1;
+    drain();
+  endtask  // Automatic
+
+  // Same frame never repeats
+  task automatic test_enable_done(input int len, input int left, input int wait_clks,
+                                  input int off_clks, input logic frame_behind);
+    rx_trigger_en = 1'b1;
+    read_mode = READ_NONE;
+    queue_frame(len);
+    if (frame_behind) queue_frame(len);
+    step(2);
+    while (exp_pulses_left > left) step(1);
+    step(wait_clks);
+    rx_trigger_en = 1'b0;
+    step(off_clks);
+    rx_trigger_en = 1'b1;
+    wait_pulses();
+    step(IdleClks);
+    done_rounds++;
+    read_mode = READ_DMA;
+    drain();
+  endtask  // Automatic
+
+  // Write around last read
+  task automatic test_enable_end(input int len, input int left, input int off_clks,
+                                 input logic frame_behind);
+    int behind = frame_behind ? len_to_words(len) + 1 : 0;
+    rx_trigger_en = 1'b1;
+    read_mode = READ_DMA;
+    queue_frame(len);
+    if (frame_behind) queue_frame(len);
+    step(2);
+    while (!rx_in_frame || fifo_q.size() > left + behind) step(1);
+    rx_trigger_en = 1'b0;
+    step(off_clks);
+    rx_trigger_en = 1'b1;
+    done_rounds++;
     drain();
   endtask  // Automatic
 
@@ -332,6 +385,16 @@ module rx_trigger_tb ();
       for (int j = 0; j <= len_to_words(MinLenBytes); j++) begin
         test_fast_reader(MinLenBytes, i, j, 1'b0);
         test_fast_reader(MinLenBytes, i, j, 1'b1);
+      end
+    end
+
+    // Enable at the end
+    for (int left = 0; left < EndSpan; left++) begin
+      for (int j = 1; j <= EndSpan; j++) begin
+        for (int i = 0; i < 2 * EndSpan; i++) begin
+          test_enable_done(MinLenBytes, left, i / 2, j, i[0]);
+          if (i < 2) test_enable_end(MinLenBytes, left, j, i[0]);
+        end
       end
     end
 
