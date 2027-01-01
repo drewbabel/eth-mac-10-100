@@ -1,11 +1,15 @@
 `default_nettype none
 
 module fifomem #(
+`ifdef FORMAL
+    parameter int F_PORTS = 1,
+`endif
     parameter int WIDTH = 8,
     parameter int DEPTH = 16
 ) (
 `ifdef FORMAL
-    output logic [DEPTH-1:0][WIDTH-1:0] mem_q,
+    input wire [F_PORTS-1:0][$clog2(DEPTH)-1:0] f_addr,
+    output logic [F_PORTS-1:0][WIDTH-1:0] f_word,
 `endif
 
     input wire wr_clk,
@@ -23,11 +27,31 @@ module fifomem #(
     output logic [        WIDTH-1:0] rd_data
 );
 
+`ifdef ETH_MAC_SRAM
+  if (WIDTH != 33 || DEPTH != 512) begin : g_size_check
+    $error("The SRAM macro holds 512 words of 33 bits");
+  end
+
+  sram_512x33_2p u_sram (
+      .WCLK(wr_clk),
+      .WE  (wr_en && !full),
+      .WADR(wr_addr),
+      .D   (wr_data),
+      .RCLK(rd_clk),
+      .RE  (rd_en && !empty),
+      .RADR(rd_addr),
+      .Q   (rd_data)
+`ifdef FORMAL,
+      .f_addr(f_addr),
+      .f_word(f_word)
+`endif
+  );
+`else
   logic [WIDTH-1:0] mem[DEPTH];
 
 `ifdef FORMAL
-  for (genvar i = 0; i < DEPTH; i++) begin : g_mem_q
-    assign mem_q[i] = mem[i];
+  for (genvar i = 0; i < F_PORTS; i++) begin : g_word
+    assign f_word[i] = mem[f_addr[i]];
   end
 `endif
 
@@ -42,6 +66,7 @@ module fifomem #(
       rd_data <= mem[rd_addr];
     end
   end
+`endif
 
 endmodule
 
