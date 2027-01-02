@@ -173,6 +173,14 @@ module rmii_rx_bench #(
   localparam int OneClock = 128;  // Reset length code
   localparam int NumRxRules = 9;
   localparam int MinTickClks = 3;  // Synchronizer depth plus one
+  localparam int SyncClks = 2;
+  localparam int ResetClks = 5;
+  localparam int SlowDiv = 10;
+  localparam int StartClks = 25;  // Past two slow looks
+  localparam int GapPairs = 48;
+  localparam int PreambleBytes = 7;
+  localparam int DataBytes = MIN_FRAME_BYTES - 4;
+  localparam logic [31:0] CrcPoly = 32'hEDB8_8320;  // Reflected
 
   logic clk = 0;
   logic rst_n = 1'b1;  // First reset has edge
@@ -203,6 +211,13 @@ module rmii_rx_bench #(
   logic done = 1'b0;
   logic [NumRxRules-1:0] rx_off;
   int rule_errors;
+  logic starting = 1'b0;  // Starts after reset
+  int start_out = 0;
+  int start_index;
+
+  function automatic logic [7:0] start_byte(input int index);
+    start_byte = 8'(index * 37 + 90);
+  endfunction
 
   initial while (!done) #5 clk = ~clk;
 
@@ -318,6 +333,64 @@ module rmii_rx_bench #(
     pin += num_pins;
   endtask  // Automatic
 
+  task automatic wait_gap();
+    repeat (GapPairs * div) @(posedge clk);
+    #1;
+  endtask  // Automatic
+
+  task automatic drive_byte(input logic [7:0] data);
+    for (int i = 0; i < 8; i += 2) begin
+      phy_crs_dv = 1'b1;
+      phy_rxd = data[i+:2];
+      repeat (div) @(posedge clk);
+      #1;
+    end
+  endtask  // Automatic
+
+  task automatic drive_good_frame();
+    logic [31:0] crc = '1;
+    logic [7:0] data;
+    repeat (PreambleBytes) drive_byte(8'h55);
+    drive_byte(8'hD5);
+    for (int i = 0; i < DataBytes; i++) begin
+      data = start_byte(i);
+      for (int j = 0; j < 8; j++) crc = (crc >> 1) ^ ((crc[0] ^ data[j]) ? CrcPoly : '0);
+      drive_byte(data);
+    end
+    crc = ~crc;
+    for (int i = 0; i < 4; i++) drive_byte(crc[8*i+:8]);
+    phy_crs_dv = 1'b0;
+    phy_rxd = '0;
+    wait_gap();
+  endtask  // Automatic
+
+  // Reset between two looks
+  task automatic start_after_reset(input int rate, input int quiet_clks);
+    int looks = 0;
+    int prior_out;
+    div = rate;
+    irregular = 1'b0;
+    wait_gap();
+    @(posedge clk);
+    while (!tick) @(posedge clk);
+    #1 rst_n = 1'b0;
+    repeat (ResetClks) @(posedge clk);
+    #1 rst_n = 1'b1;
+    repeat (quiet_clks) @(posedge clk);
+    #1;
+
+    // Looks that see quiet
+    for (int i = rate; i <= ResetClks + quiet_clks + SyncClks; i += rate) begin
+      if (i > ResetClks + SyncClks) looks++;
+    end
+    prior_out = start_out;
+    drive_good_frame();
+    check("frame after reset", 32'(start_out - prior_out), 32'(looks >= 2 ? DataBytes : 0));
+    prior_out = start_out;
+    drive_good_frame();
+    check("next frame", 32'(start_out - prior_out), 32'(DataBytes));
+  endtask  // Automatic
+
   initial begin
     $readmemh("tb/rmii_rx_counts.hex", count_mem);
     num_frames = int'(count_mem[FIRST_COUNT]);
@@ -338,6 +411,13 @@ module rmii_rx_bench #(
 
     repeat (QuietClks) @(posedge clk);
     check("outputs", 32'(mon_out), 32'(num_out));
+
+    // Armed by two quiet looks
+    #1 starting = 1'b1;
+    for (int i = 0; i <= StartClks; i++) begin
+      start_after_reset(1, i);
+      start_after_reset(SlowDiv, i);
+    end
     done = 1'b1;
   end
 
@@ -354,9 +434,19 @@ module rmii_rx_bench #(
   end
 
   always @(posedge clk) begin
-    if (any_reset && rx_valid && !aborting) begin
+    if (any_reset && rx_valid && !aborting && !starting) begin
       check("byte", 32'({rx_bad, rx_last, rx_data}), 32'(expect_mem[mon_out]));
       mon_out <= mon_out + 1;
+    end
+  end
+
+  assign start_index = start_out % DataBytes;
+
+  always @(posedge clk) begin
+    if (starting && rx_valid) begin
+      check("start byte", 32'({rx_bad, rx_last, rx_data}),
+            32'({1'b0, start_index == DataBytes - 1, start_byte(start_index)}));
+      start_out <= start_out + 1;
     end
   end
 
